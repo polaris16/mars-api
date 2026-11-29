@@ -109,6 +109,7 @@ class Source:
     key: str | None = None
     size_bytes: int | None = None
     draft_version_id: int | None = None
+    storage_target_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,7 @@ class MemoryExtractionService:
                     asset_id=asset.id,
                     key=asset.object_key,
                     size_bytes=asset.size_bytes,
+                    storage_target_code=asset.storage_target_code,
                 )
         elif fragment.transcript_raw and fragment.transcript_raw.strip():
             return Source(
@@ -191,6 +193,8 @@ class MemoryExtractionService:
 
             def read(timeout: float) -> bytes:
                 adapter = storage or ObjectStorageService("")
+                if source.storage_target_code is not None:
+                    adapter = adapter.for_target(source.storage_target_code)
                 return adapter.read_text_source(source.key, source.size_bytes, timeout)
 
             data = _bounded_io(read, deadline, "SOURCE_READ_TIMEOUT")
@@ -464,6 +468,11 @@ class MemoryExtractionService:
             raise ExtractionError("MODEL_CONFIGURATION_CHANGED")
         if self.model.external and payload.get("authorized_source_user_id") != author_id:
             raise ExtractionError("SOURCE_AI_AUTHORIZATION_REQUIRED")
+        if self.model.external:
+            fragment = db.get(MemoryFragment, job.source_fragment_id)
+            asset = db.get(MediaAsset, fragment.source_asset_id) if fragment.source_asset_id else None
+            if asset and not ObjectStorageService.permits_external_processing(asset.storage_target_code):
+                raise ExtractionError("SOURCE_AI_AUTHORIZATION_REQUIRED")
         return source
 
     @staticmethod

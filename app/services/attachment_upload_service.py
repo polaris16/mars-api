@@ -61,7 +61,9 @@ class AttachmentUploadService:
         target_id: int,
         body: AttachmentUploadBatch,
         storage: ObjectStorageService,
-        *, story: bool = False,
+        *,
+        story: bool = False,
+        regional: bool = False,
     ) -> dict:
         self._check_target(db, user, target_id, story=story)
         fragment_id = None if story else target_id
@@ -83,6 +85,8 @@ class AttachmentUploadService:
                     storage,
                     batch_file_id=item.client_file_id,
                     ask_about_attachment_duplicates=ask,
+                    regional=regional,
+                    preferred_region=getattr(body, "preferred_region", None),
                 )
             except HTTPException as exc:
                 db.rollback()
@@ -126,7 +130,9 @@ class AttachmentUploadService:
         target_id: int,
         body: AttachmentCompleteBatch,
         storage: ObjectStorageService,
-        *, story: bool = False,
+        *,
+        story: bool = False,
+        regional: bool = False,
     ) -> dict:
         memory_id = self._check_target(db, user, target_id, story=story)
         fragment_id = None if story else target_id
@@ -134,7 +140,7 @@ class AttachmentUploadService:
         ask = body.duplicate_mode == "ask"
         # 先完成代表项，再处理依赖项。响应仍按 App 传入的顺序返回。
         results: dict[UUID, dict] = {}
-        verification_errors: dict[tuple[int, str], HTTPException] = {}
+        verification_errors: dict[tuple[int, str, str | None], HTTPException] = {}
         items = sorted(body.items, key=lambda item: item.representative_client_file_id is not None)
         for item in items:
             try:
@@ -143,13 +149,33 @@ class AttachmentUploadService:
                     memory_id,
                     fragment_id,
                     item.representative_client_file_id or item.client_file_id,
+                    regional=regional,
                 )
                 asset_id = self._verify_file(
-                    db, user, user_id, memory_id, fragment_id, item, storage, upload_key, verification_errors
+                    db,
+                    user,
+                    user_id,
+                    memory_id,
+                    fragment_id,
+                    item,
+                    storage,
+                    upload_key,
+                    verification_errors,
+                    regional=regional,
                 )
                 # 确认结果独立提交，写入关联之前结束可能由素材读取开启的事务。
                 db.rollback()
-                result = self._attach(db, user, user_id, target_id, asset_id, item, ask=ask, story=story)
+                result = self._attach(
+                    db,
+                    user,
+                    user_id,
+                    target_id,
+                    asset_id,
+                    item,
+                    ask=ask,
+                    story=story,
+                    regional=regional,
+                )
             except HTTPException as exc:
                 db.rollback()
                 result = self._item_error(item.client_file_id, exc, authorizing=False)
@@ -167,7 +193,9 @@ class AttachmentUploadService:
         item: AttachmentCompleteItem,
         storage: ObjectStorageService,
         upload_key: str,
-        verification_errors: dict[tuple[int, str], HTTPException],
+        verification_errors: dict[tuple[int, str, str | None], HTTPException],
+        *,
+        regional: bool,
     ) -> int:
         operation = self.memory._attachment_operation(
             db, memory_id, user_id, item.client_file_id, fragment_id=fragment_id
@@ -177,7 +205,8 @@ class AttachmentUploadService:
             resolved = self.memory._batch_completion_asset(db, requested, upload_key)
             self._check_operation_asset(operation, resolved.id)
 
-        verification_key = (item.asset_id, upload_key)
+        receipt = getattr(item, "upload_url", None)
+        verification_key = (item.asset_id, upload_key, receipt)
         previous_error = verification_errors.get(verification_key)
         if previous_error is not None:
             raise previous_error
@@ -191,6 +220,8 @@ class AttachmentUploadService:
                 ),
                 storage,
                 attachment_upload_key=upload_key,
+                regional_session_id=memory_id if regional else None,
+                upload_receipt_url=receipt,
             )
         except HTTPException as exc:
             verification_errors[verification_key] = exc
@@ -219,9 +250,12 @@ class AttachmentUploadService:
         *,
         ask: bool,
         story: bool,
+        regional: bool,
     ) -> dict:
         with db.begin():
-            memory, role = self.memory._attachment_target(db, user_id, target_id, story=story, lock=True)
+            memory, role = self.memory._attachment_target(
+                db, user_id, target_id, story=story, lock=True
+            )
             fragment_id = None if story else target_id
             contributor = self.memory._require_contribution(db, memory, user, role)
             asset = self.memory._asset(db, user_id, asset_id, lock=True)
@@ -271,7 +305,7 @@ class AttachmentUploadService:
                 AttachmentInput(
                     asset_id=asset.id, caption=item.caption, sort_order=item.sort_order
                 ),
-                client_file_id=item.client_file_id if ask else None,
+                client_file_id=item.client_file_id if ask or regional else None,
             )
             db.flush()
             if fragment_id is not None:

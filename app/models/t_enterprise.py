@@ -1,4 +1,4 @@
-"""[新增] 权益采购及发放的合作企业。"""
+"""权益采购及发放的合作企业。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, String, UniqueConstraint, text
 

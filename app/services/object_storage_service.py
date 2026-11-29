@@ -6,6 +6,7 @@ import codecs
 import hashlib
 import hmac
 import json
+import re
 import os
 from datetime import datetime, timezone
 from http.client import IncompleteRead
@@ -17,15 +18,24 @@ from urllib.request import Request, urlopen
 from fastapi import HTTPException
 from fastapi import Request as FastAPIRequest
 
-from app.core.config import get_settings
+from pydantic import SecretStr
+
+from app.core.config import Settings, get_settings
 
 
 class ObjectStorageService:
     """Mock 模式写入本机磁盘；S3 模式生成短时 SigV4 URL。"""
 
-    def __init__(self, public_base_url: str) -> None:
-        settings = get_settings()
+    def __init__(
+        self,
+        public_base_url: str,
+        *,
+        settings: Settings | None = None,
+        target_code: str | None = None,
+    ) -> None:
+        settings = settings or get_settings()
         self.settings = settings
+        self.target_code = target_code
         self.public_base_url = public_base_url.rstrip("/")
         self.endpoint = (settings.object_storage_endpoint_url or "").rstrip("/")
         self.local_root: Path | None = None
@@ -37,6 +47,8 @@ class ObjectStorageService:
                 if configured_path.is_absolute()
                 else Path(__file__).resolve().parents[2] / configured_path
             )
+            if target_code is not None:
+                self.local_root = self.local_root / "regional" / target_code
             self.local_root.mkdir(parents=True, exist_ok=True)
         elif (
             not self.endpoint
@@ -56,11 +68,112 @@ class ObjectStorageService:
 
     @property
     def region(self) -> str:
-        return "local" if self.mode == "mock" else self.settings.object_storage_region
+        return (
+            "local"
+            if self.mode == "mock" and self.target_code is None
+            else self.settings.object_storage_region
+        )
 
     @property
     def bucket(self) -> str:
-        return "local-mock" if self.mode == "mock" else self.settings.object_storage_bucket
+        return (
+            "local-mock"
+            if self.mode == "mock" and self.target_code is None
+            else self.settings.object_storage_bucket
+        )
+
+    # [新增] 对象按已保存的目标定位，启停只影响新授权。
+    @staticmethod
+    def configured_targets() -> dict:
+        try:
+            targets = json.loads(get_settings().object_storage_v2_targets.get_secret_value())
+            if not isinstance(targets, dict) or any(
+                not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", code) or not isinstance(value, dict)
+                for code, value in targets.items()
+            ):
+                raise ValueError
+            return targets
+        except (ValueError, TypeError):
+            raise HTTPException(503, "多地域存储配置无效") from None
+
+    def for_target(self, code: str | None) -> "ObjectStorageService":
+        if code is None or code == self.target_code:
+            return self
+        target = self.configured_targets().get(code)
+        if target is None:
+            raise HTTPException(503, "存储目标不可用")
+        mode = target.get("mode", "s3")
+        region, bucket = target.get("region"), target.get("bucket")
+        endpoint = target.get("endpoint_url", "")
+        access = target.get("access_key_id", "")
+        secret = target.get("secret_access_key", "")
+        if (
+            mode not in {"mock", "s3"}
+            or not all(
+                isinstance(value, str) for value in (region, bucket, endpoint, access, secret)
+            )
+            or not region
+            or len(region) > 50
+            or not bucket
+            or len(bucket) > 63
+            or (mode == "s3" and urlsplit(endpoint).scheme != "https")
+            or (mode == "mock" and self.mode != "mock")
+        ):
+            raise HTTPException(503, "存储目标配置无效")
+        settings = get_settings().model_copy(
+            update={
+                "object_storage_mode": mode,
+                "object_storage_region": region,
+                "object_storage_bucket": bucket,
+                "object_storage_endpoint_url": endpoint,
+                "object_storage_access_key_id": access,
+                "object_storage_secret_access_key": SecretStr(secret),
+                "object_storage_provider": target.get("provider", "s3"),
+            }
+        )
+        return ObjectStorageService(self.public_base_url, settings=settings, target_code=code)
+
+    def for_asset(self, asset) -> "ObjectStorageService":
+        storage = self.for_target(asset.storage_target_code)
+        if asset.storage_target_code is not None and (
+            storage.provider,
+            storage.region,
+            storage.bucket,
+        ) != (asset.storage_provider, asset.storage_region, asset.bucket_name):
+            raise HTTPException(503, "素材存储定位与配置不一致")
+        return storage
+
+    @classmethod
+    def permits_external_processing(cls, code: str | None) -> bool:
+        return (
+            code is None
+            or cls.configured_targets().get(code, {}).get("allow_external_processing", False)
+            is True
+        )
+
+    def matches_upload_url(self, key: str, url: str) -> bool:
+        if self.mode == "mock":
+            try:
+                received = urlsplit(url)
+                expected = urlsplit(self.public_base_url)
+                path, _, token = received.path.rpartition("/")
+                payload = self._decode_mock_token(token, "PUT", allow_expired=True)
+                return (
+                    (received.scheme, received.netloc, path)
+                    == (
+                        expected.scheme,
+                        expected.netloc,
+                        expected.path + "/api/mock-storage/upload",
+                    )
+                    and payload["key"] == key
+                    and payload.get("target_code") == self.target_code
+                )
+            except (ValueError, HTTPException):
+                return False
+        try:
+            return urlsplit(url)[:3] == urlsplit(self._presign("GET", key, 60))[:3]
+        except ValueError:
+            return False
 
     @staticmethod
     def _signing_key(secret: str, date: str, region: str) -> bytes:
@@ -150,6 +263,8 @@ class ObjectStorageService:
             "expires_at": int(datetime.now(timezone.utc).timestamp()) + expires_in,
             "max_bytes": max_bytes,
         }
+        if self.target_code is not None:
+            payload["target_code"] = self.target_code
         encoded = (
             base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode())
             .decode()
@@ -159,7 +274,9 @@ class ObjectStorageService:
         signature = hmac.new(secret, encoded.encode(), hashlib.sha256).hexdigest()
         return f"{encoded}.{signature}"
 
-    def _decode_mock_token(self, token: str, expected_method: str) -> dict:
+    def _decode_mock_token(
+        self, token: str, expected_method: str, *, allow_expired: bool = False
+    ) -> dict:
         try:
             encoded, signature = token.rsplit(".", 1)
             secret = self.settings.object_storage_mock_secret.get_secret_value().encode()
@@ -167,8 +284,9 @@ class ObjectStorageService:
             if not hmac.compare_digest(signature, expected):
                 raise ValueError
             payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
-            if payload["method"] != expected_method or payload["expires_at"] <= int(
-                datetime.now(timezone.utc).timestamp()
+            if payload["method"] != expected_method or (
+                not allow_expired
+                and payload["expires_at"] <= int(datetime.now(timezone.utc).timestamp())
             ):
                 raise ValueError
             return payload
@@ -198,7 +316,7 @@ class ObjectStorageService:
             raise HTTPException(status_code=422, detail="Content-Type 与上传授权不匹配")
         if request.headers.get("if-none-match") != "*":
             raise HTTPException(status_code=428, detail="上传请求必须携带 If-None-Match: *")
-        path = self._local_path(payload["key"])
+        path = self.for_target(payload.get("target_code"))._local_path(payload["key"])
         path.parent.mkdir(parents=True, exist_ok=True)
         metadata_path = path.with_suffix(path.suffix + ".meta.json")
         try:
@@ -225,7 +343,7 @@ class ObjectStorageService:
         if self.mode != "mock":
             raise HTTPException(status_code=404, detail="Mock 下载接口未启用")
         payload = self._decode_mock_token(token, "GET")
-        path = self._local_path(payload["key"])
+        path = self.for_target(payload.get("target_code"))._local_path(payload["key"])
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Mock 文件不存在")
         metadata_path = path.with_suffix(path.suffix + ".meta.json")

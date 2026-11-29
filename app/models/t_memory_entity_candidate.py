@@ -1,4 +1,4 @@
-"""[新增] 来自记忆元素的实体提及和待确认匹配。"""
+"""来自记忆元素的实体提及和待确认匹配。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, Integer, String, text
 from sqlalchemy.dialects.postgresql import JSONB

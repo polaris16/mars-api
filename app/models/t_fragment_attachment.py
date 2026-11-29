@@ -1,4 +1,4 @@
-"""[新增] 语音片段与可复用媒体对象的关联。"""
+"""语音片段与可复用媒体对象的关联。"""
 
 from sqlalchemy import (
     BigInteger,
@@ -54,7 +54,7 @@ class FragmentAttachment(Base):
     )
 
     id = Column(BigInteger, primary_key=True, autoincrement=True, comment="关联ID")
-    # [新增] 故事是附件归属，原片段仅用于来源追溯及旧接口。
+    # 故事是附件归属，原片段仅用于来源追溯及旧接口。
     session_id = Column(
         BigInteger,
         ForeignKey("t_memory_session.id", ondelete="CASCADE", name="fk_t_story_attachment_session"),

@@ -1,4 +1,4 @@
-"""[新增] 按事件与属性聚合冲突和待澄清事项。"""
+"""按事件与属性聚合冲突和待澄清事项。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB

@@ -34,6 +34,7 @@ class MemorySession(Base):
     )
 
     id = Column(BigInteger, primary_key=True, autoincrement=True, comment="会话ID")
+    storage_target_code = Column(String(40), comment="故事多地域上传的默认存储目标编码")
     owner_user_id = Column(
         BigInteger,
         ForeignKey("t_user.id", ondelete="CASCADE", name="fk_t_memory_session_owner"),

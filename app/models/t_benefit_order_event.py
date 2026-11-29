@@ -1,4 +1,4 @@
-"""[新增] 按服务单保存追加的状态和次数流水。"""
+"""按服务单保存追加的状态和次数流水。"""
 
 from sqlalchemy import (
     BigInteger,

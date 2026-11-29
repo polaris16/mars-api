@@ -1,4 +1,4 @@
-"""[新增] 带段落来源的不可变记忆整理稿版本。"""
+"""带段落来源的不可变记忆整理稿版本。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, String, UniqueConstraint, Uuid
 from sqlalchemy.dialects.postgresql import JSONB

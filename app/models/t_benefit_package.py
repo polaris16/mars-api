@@ -1,4 +1,4 @@
-"""[新增] 企业采购所绑定的权益包版本。"""
+"""企业采购所绑定的权益包版本。"""
 
 from sqlalchemy import (
     BigInteger,

@@ -1,0 +1,152 @@
+"""[新增] 故事原始素材与附件的多地域直传入口。"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from sqlalchemy.orm import Session
+
+from app.api.dependencies import CurrentUser
+from app.db.database import get_db
+from app.schemas.attachment_upload import AttachmentCompleteBatchResponse
+from app.schemas.memory import (
+    PG_BIGINT_MAX,
+    MediaAssetResponse,
+    UploadAuthorizationRequest,
+    UploadCompleteRequest,
+)
+from app.schemas.regional_upload import (
+    RegionalAttachmentCompleteBatch,
+    RegionalAttachmentUploadBatch,
+    RegionalAttachmentUploadResponse,
+    RegionalSourceComplete,
+    RegionalSourceResponse,
+    RegionalSourceUpload,
+)
+from app.services.attachment_upload_service import AttachmentUploadService
+from app.services.memory_service import MemoryService, UploadItemError
+from app.services.object_storage_service import ObjectStorageService, get_object_storage_service
+
+router = APIRouter(prefix="/v2/recording-sessions/{session_id}", tags=["故事多地域上传"])
+Id = Annotated[int, Path(gt=0, le=PG_BIGINT_MAX)]
+Db = Annotated[Session, Depends(get_db)]
+Storage = Annotated[ObjectStorageService, Depends(get_object_storage_service)]
+Memories = Annotated[MemoryService, Depends(MemoryService)]
+Attachments = Annotated[AttachmentUploadService, Depends(AttachmentUploadService)]
+
+
+def upload_result(result: dict) -> dict:
+    if result["status"] == "upload_required":
+        return {
+            **result,
+            "authorization": {
+                "type": "presigned_put",
+                "upload_url": result["upload_url"],
+                "required_headers": result["required_headers"],
+            },
+        }
+    return result
+
+
+@router.post("/source-uploads", response_model=RegionalSourceResponse)
+def authorize_source(
+    session_id: Id,
+    body: RegionalSourceUpload,
+    user: CurrentUser,
+    db: Db,
+    storage: Storage,
+    memory: Memories,
+    response: Response,
+):
+    response.headers["Cache-Control"] = "no-store"
+    request = UploadAuthorizationRequest(
+        session_id=session_id,
+        **body.model_dump(exclude={"client_file_id", "preferred_region"}),
+    )
+    try:
+        result = memory.create_upload_authorization(
+            db,
+            user,
+            request,
+            storage,
+            batch_file_id=body.client_file_id,
+            regional=True,
+            preferred_region=body.preferred_region,
+        )
+    except UploadItemError as exc:
+        raise HTTPException(
+            exc.status_code, {"code": exc.code, "message": exc.detail, "retryable": exc.retryable}
+        ) from exc
+    return upload_result(
+        {
+            **result,
+            "client_file_id": body.client_file_id,
+            "status": "reused" if result["reused"] else "upload_required",
+        }
+    )
+
+
+@router.post("/source-uploads/{asset_id}/complete", response_model=MediaAssetResponse)
+def complete_source(
+    session_id: Id,
+    asset_id: Id,
+    body: RegionalSourceComplete,
+    user: CurrentUser,
+    db: Db,
+    storage: Storage,
+    memory: Memories,
+    response: Response,
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        asset = memory.complete_upload(
+            db,
+            user,
+            asset_id,
+            UploadCompleteRequest(duration_ms=body.duration_ms, sample_rate_hz=body.sample_rate_hz),
+            storage,
+            regional_session_id=session_id,
+            source_upload_id=body.client_file_id,
+            upload_receipt_url=body.upload_url,
+        )
+    except UploadItemError as exc:
+        raise HTTPException(
+            exc.status_code, {"code": exc.code, "message": exc.detail, "retryable": exc.retryable}
+        ) from exc
+    return memory._asset_response(asset, storage)
+
+
+@router.post("/attachment-uploads/batch", response_model=RegionalAttachmentUploadResponse)
+def authorize_attachments(
+    session_id: Id,
+    body: RegionalAttachmentUploadBatch,
+    user: CurrentUser,
+    db: Db,
+    storage: Storage,
+    attachments: Attachments,
+    response: Response,
+):
+    response.headers["Cache-Control"] = "no-store"
+    batch = attachments.authorize(db, user, session_id, body, storage, story=True, regional=True)
+    return {"items": [upload_result(item) for item in batch["items"]]}
+
+
+@router.post(
+    "/attachment-uploads/batch-complete-and-attach", response_model=AttachmentCompleteBatchResponse
+)
+def complete_attachments(
+    session_id: Id,
+    body: RegionalAttachmentCompleteBatch,
+    user: CurrentUser,
+    db: Db,
+    storage: Storage,
+    attachments: Attachments,
+):
+    return attachments.complete_and_attach(
+        db,
+        user,
+        session_id,
+        body,
+        storage,
+        story=True,
+        regional=True,
+    )

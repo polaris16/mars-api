@@ -1,4 +1,4 @@
-"""[新增] 企业成员的工作台权限及工作联系方式。"""
+"""企业成员的工作台权限及工作联系方式。"""
 
 from sqlalchemy import (
     BigInteger,

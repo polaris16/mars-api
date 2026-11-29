@@ -1,4 +1,4 @@
-"""[新增] 实体关联及别名的逐项来源证据。"""
+"""实体关联及别名的逐项来源证据。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB

@@ -289,6 +289,8 @@ class MemoryService:
             and not asset.is_del
             and asset.upload_status in {"uploaded", "attached"}
         ):
+            if asset.storage_target_code is not None:
+                storage = storage.for_asset(asset)
             url = storage.create_read_url(
                 asset.object_key, settings.object_storage_read_ttl_seconds
             )
@@ -592,17 +594,20 @@ class MemoryService:
     # 在既有作用域格式内区分批量尝试与服务端生成的单文件上传键。
     @staticmethod
     def batch_attachment_upload_key(
-        user_id: int, session_id: int, fragment_id: int | None, client_file_id: uuid.UUID
+        user_id: int, session_id: int, fragment_id: int | None, client_file_id: uuid.UUID, *, regional: bool = False
     ) -> str:
-        return f"users/{user_id}/attachment/scope/{session_id}/{fragment_id or 0}/batch-{client_file_id.hex}"
+        marker = "batch-v2-" if regional else "batch-"
+        return f"users/{user_id}/attachment/scope/{session_id}/{fragment_id or 0}/{marker}{client_file_id.hex}"
 
     @staticmethod
     def _find_confirmed_upload(
-        session: Session, user_id: int, purpose: str, media_type: str, digest: str, size: int
+        session: Session, user_id: int, purpose: str, media_type: str, digest: str, size: int,
+        target_code: str | None = None,
     ) -> MediaAsset | None:
         return session.scalar(
             select(MediaAsset).where(
                 MediaAsset.uploaded_by_user_id == user_id,
+                MediaAsset.storage_target_code == target_code,
                 MediaAsset.purpose == purpose,
                 MediaAsset.media_type == media_type,
                 MediaAsset.content_sha256 == digest,
@@ -633,6 +638,12 @@ class MemoryService:
             ),
             "required_headers": {"Content-Type": asset.content_type, "If-None-Match": "*"},
             "expires_at": expires_at,
+            **({
+                "provider": asset.storage_provider,
+                "region": asset.storage_region,
+                "bucket": asset.bucket_name,
+                "object_key": asset.object_key,
+            } if asset.storage_target_code is not None else {}),
         }
 
     def _replay_attachment_authorization(
@@ -661,7 +672,11 @@ class MemoryService:
             raise UploadItemError(
                 409, "同一 client_file_id 已用于不同文件信息", code="file_id_conflict"
             )
-        resolved = self._batch_completion_asset(session, asset, asset.object_key)
+        resolved = (
+            self._batch_completion_asset(session, asset, asset.object_key)
+            if asset.purpose == "attachment"
+            else asset
+        )
         if resolved.upload_status in CONFIRMED_UPLOAD_STATES:
             return {"reused": True, "asset_id": resolved.id}
         self._require_pending_upload(resolved)
@@ -701,7 +716,8 @@ class MemoryService:
 
     @staticmethod
     def _pending_attachment_grant(
-        session: Session, user_id: int, batch_key: str, body: UploadAuthorizationRequest, digest: str
+        session: Session, user_id: int, batch_key: str, body: UploadAuthorizationRequest, digest: str,
+        target_code: str | None = None,
     ) -> dict | None:
         # 调用方持有片段锁。同一片段的并行询问共用已有的直传对象键。
         prefix = batch_key.rsplit("-", 1)[0] + "-"
@@ -714,6 +730,7 @@ class MemoryService:
                 MediaAsset.expected_size_bytes == body.size_bytes,
                 MediaAsset.expected_sha256 == digest,
                 MediaAsset.object_key.startswith(prefix, autoescape=True),
+                MediaAsset.storage_target_code == target_code,
                 MediaAsset.upload_status == "pending_upload",
                 MediaAsset.upload_expires_at > datetime.now(timezone.utc),
                 MediaAsset.is_del.is_(False),
@@ -732,6 +749,42 @@ class MemoryService:
             "expires_at": expires_at,
         }
 
+    # [新增] 在会话锁内确定首选存储。故障回退限于部署配置允许的目标。
+    @staticmethod
+    def _regional_storage(memory, storage, preferred_region):
+        settings = get_settings()
+        targets = storage.configured_targets()
+        if memory.storage_target_code is None:
+            default = settings.object_storage_v2_default_target
+            if default is None:
+                raise UploadItemError(503, "Storage target unavailable", code="storage_target_unavailable", retryable=True)
+            eligible = [default, *settings.object_storage_v2_fallbacks.get(default, [])]
+            memory.storage_target_code = next(
+                (code for code in eligible if targets.get(code, {}).get("region") == preferred_region
+                 and preferred_region is not None and targets.get(code, {}).get("enabled", True)),
+                default,
+            )
+        primary = memory.storage_target_code
+        for code in [primary, *settings.object_storage_v2_fallbacks.get(primary, [])]:
+            if code in targets and targets[code].get("enabled", True):
+                try:
+                    return storage.for_target(code)
+                except HTTPException as exc:
+                    if exc.status_code != 503:
+                        raise
+        raise UploadItemError(503, "Storage target unavailable", code="storage_target_unavailable", retryable=True)
+
+    @staticmethod
+    def _asset_matches_story(asset, memory, *, source=False):
+        if asset.storage_target_code is None:
+            return False
+        if source:
+            return asset.object_key.split("/")[4:6] == [str(memory.id), "0"]
+        primary = memory.storage_target_code
+        return primary is not None and asset.storage_target_code in (
+            primary, *get_settings().object_storage_v2_fallbacks.get(primary, [])
+        )
+
     def create_upload_authorization(
         self,
         session: Session,
@@ -741,6 +794,8 @@ class MemoryService:
         *,
         batch_file_id: uuid.UUID | None = None,
         ask_about_attachment_duplicates: bool = False,
+        regional: bool = False,
+        preferred_region: str | None = None,
     ) -> dict:
         settings = get_settings()
         # 先缓存标量主键；后续预检回滚会使 ORM 对象过期，不能再通过 user.id 触发隐式查询。
@@ -800,12 +855,19 @@ class MemoryService:
                 self._require_source_owner(memory, role)
             self._require_contribution(session, memory, user, role)
             batch_key = None
-            if batch_file_id is not None:
-                assert body.purpose == "attachment"
-                batch_key = self.batch_attachment_upload_key(
-                    user_id, memory.id, body.fragment_id, batch_file_id
+            if regional:
+                storage = self._regional_storage(
+                    memory, storage, preferred_region if role == "owner" else None
                 )
-                if ask_about_attachment_duplicates:
+            if batch_file_id is not None:
+                if body.purpose == "attachment":
+                    batch_key = self.batch_attachment_upload_key(
+                        user_id, memory.id, body.fragment_id, batch_file_id, regional=regional
+                    )
+                else:
+                    assert regional
+                    batch_key = f"users/{user_id}/{body.purpose}/scope/{memory.id}/0/source-v2-{batch_file_id.hex}"
+                if ask_about_attachment_duplicates or (regional and body.purpose == "attachment"):
                     # 先查操作级幂等记录，再决定是否需要签发或复用文件。
                     link = self._attachment_operation(
                         session, memory.id, user_id, batch_file_id, fragment_id=body.fragment_id
@@ -813,7 +875,9 @@ class MemoryService:
                     if link is not None:
                         linked_asset = self._asset(session, user_id, link.media_asset_id)
                         if (
-                            linked_asset.media_type != body.media_type
+                            (regional and not self._asset_matches_story(linked_asset, memory))
+                            or (not regional and linked_asset.storage_target_code is not None)
+                            or linked_asset.media_type != body.media_type
                             or linked_asset.size_bytes != body.size_bytes
                             or (body.sha256 and linked_asset.content_sha256 != body.sha256.lower())
                         ):
@@ -834,13 +898,18 @@ class MemoryService:
                 if attempt is not None:
                     if attempt.uploaded_by_user_id != user_id:
                         raise UploadItemError(404, "此上传记录不可用", code="asset_unavailable")
+                    if regional and attempt.storage_target_code != storage.target_code:
+                        storage = storage.for_asset(attempt)
+                        if not storage.configured_targets()[storage.target_code].get("enabled", True):
+                            raise UploadItemError(409, "Storage target changed; request a new upload",
+                                                  code="storage_target_changed")
                     grant = self._replay_attachment_authorization(session, attempt, body, storage)
                     if ask_about_attachment_duplicates and grant["reused"]:
                         grant["attachment_id"] = self._active_attachment_id(
                             session, memory.id, grant["asset_id"]
                         )
                     return grant
-            if body.sha256:
+            if body.sha256 and (not regional or body.purpose == "attachment"):
                 existing = self._find_confirmed_upload(
                     session,
                     user_id,
@@ -848,6 +917,7 @@ class MemoryService:
                     body.media_type,
                     body.sha256.lower(),
                     body.size_bytes,
+                    storage.target_code,
                 )
                 if existing is not None:
                     grant = {"reused": True, "asset_id": existing.id}
@@ -858,7 +928,7 @@ class MemoryService:
                     return grant
                 if ask_about_attachment_duplicates and batch_key is not None:
                     pending = self._pending_attachment_grant(
-                        session, user_id, batch_key, body, body.sha256.lower()
+                        session, user_id, batch_key, body, body.sha256.lower(), storage.target_code
                     )
                     if pending is not None:
                         return pending
@@ -874,6 +944,7 @@ class MemoryService:
                 storage_region=storage.region,
                 bucket_name=storage.bucket,
                 object_key=key,
+                storage_target_code=storage.target_code,
                 original_filename=body.filename,
                 content_type=body.content_type,
                 expected_size_bytes=body.size_bytes,
@@ -940,6 +1011,7 @@ class MemoryService:
                 asset.media_type,
                 asset.content_sha256,
                 asset.size_bytes,
+                asset.storage_target_code,
             )
             if resolved is not None:
                 return resolved
@@ -954,9 +1026,28 @@ class MemoryService:
         storage: ObjectStorageService,
         *,
         attachment_upload_key: str | None = None,
+        regional_session_id: int | None = None,
+        source_upload_id: uuid.UUID | None = None,
+        upload_receipt_url: str | None = None,
     ) -> MediaAsset:
         user_id = user.id
         asset = self._asset(session, user_id, asset_id)
+        if regional_session_id is not None:
+            memory, role = self._session_access(session, user_id, regional_session_id)
+            self._require_contribution(session, memory, user, role)
+            if source_upload_id is not None:
+                self._require_source_owner(memory, role)
+                expected = f"users/{user_id}/{asset.purpose}/scope/{memory.id}/0/source-v2-{source_upload_id.hex}"
+                matches = asset.purpose in {"recording", "source"} and asset.object_key == expected
+            else:
+                matches = asset.purpose == "attachment"
+            if not matches or not self._asset_matches_story(asset, memory, source=source_upload_id is not None):
+                raise UploadItemError(404, "Upload target mismatch", code="asset_unavailable")
+            storage = storage.for_asset(asset)
+            if upload_receipt_url is not None and not storage.matches_upload_url(asset.object_key, upload_receipt_url):
+                raise UploadItemError(422, "Upload receipt does not match authorized object", code="file_mismatch")
+        elif asset.storage_target_code is not None:
+            raise UploadItemError(404, "Use the regional upload confirmation endpoint", code="asset_unavailable")
         if attachment_upload_key is not None:
             asset = self._batch_completion_asset(session, asset, attachment_upload_key)
         if asset.upload_status in {"uploaded", "attached"}:
@@ -1016,7 +1107,7 @@ class MemoryService:
                     return pending
                 self._require_pending_upload(pending)
                 existing = self._find_confirmed_upload(
-                    session, user_id, purpose, media_type, digest, size
+                    session, user_id, purpose, media_type, digest, size, pending.storage_target_code
                 )
                 if existing is None:
                     raise
@@ -1107,6 +1198,10 @@ class MemoryService:
                 )
             if asset is not None and asset.upload_status not in {"uploaded", "attached"}:
                 raise HTTPException(status_code=422, detail="source asset upload is not complete")
+            if asset is not None and asset.storage_target_code is not None and not self._asset_matches_story(
+                asset, row, source=True
+            ):
+                raise self._not_found()
             last_no = (
                 session.scalar(
                     select(func.max(MemoryFragment.sequence_no)).where(
@@ -1442,6 +1537,8 @@ class MemoryService:
                     "attached",
                 }:
                     raise HTTPException(status_code=422, detail="附件素材未上传完成或用途不正确")
+                if asset.storage_target_code is not None and not self._asset_matches_story(asset, memory):
+                    raise self._not_found()
                 if session.scalar(
                     select(FragmentAttachment.id).where(
                         FragmentAttachment.session_id == memory.id,

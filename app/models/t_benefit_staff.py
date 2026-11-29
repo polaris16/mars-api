@@ -1,4 +1,4 @@
-"""[新增] 平台运营、派单及履约岗位。"""
+"""平台运营、派单及履约岗位。"""
 
 from sqlalchemy import (
     BigInteger,
@@ -19,7 +19,6 @@ class BenefitStaff(AuditFields, Base):
     __table_args__ = (
         UniqueConstraint("user_id", "role", name="uq_benefit_staff_user_role"),
         CheckConstraint(
-            # [删除-旧] "role IN ('admin', 'ops', 'dispatcher', 'provider')",
             "role IN ('admin', 'ops', 'dispatcher', 'provider', 'identity_reviewer')",
             name="ck_benefit_staff_role",
         ),
@@ -38,7 +37,6 @@ class BenefitStaff(AuditFields, Base):
     role = Column(
         String(20),
         nullable=False,
-        # [删除-旧] comment="岗位：admin 管理，ops 运营，dispatcher 派单，provider 履约",
         comment="岗位：admin 管理，ops 运营，dispatcher 派单，provider 履约，identity_reviewer 证件审核",
     )
     status = Column(

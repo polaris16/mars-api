@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     object_storage_max_image_bytes: int = Field(default=20971520, gt=0)
     object_storage_max_video_bytes: int = Field(default=524288000, gt=0)
     object_storage_max_text_bytes: int = Field(default=5242880, gt=0)
+    # [新增] V2 使用部署配置的命名目标，密钥随本地环境注入。
+    object_storage_v2_targets: SecretStr = SecretStr("{}")
+    object_storage_v2_default_target: str | None = None
+    object_storage_v2_fallbacks: dict[str, list[str]] = Field(default_factory=dict)
     # Mock 用于产品体验联调，正式环境默认关闭生成。
     product_experience_provider: Literal["disabled", "mock"] = "disabled"
 

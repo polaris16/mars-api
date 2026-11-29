@@ -1,4 +1,4 @@
-"""[新增] 权益包版本引用的服务版本及每份次数。"""
+"""权益包版本引用的服务版本及每份次数。"""
 
 from sqlalchemy import (
     BigInteger,

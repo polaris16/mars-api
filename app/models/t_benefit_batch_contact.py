@@ -1,4 +1,4 @@
-"""[新增] 选择某个采购批次向客户展示的企业联系人。"""
+"""选择某个采购批次向客户展示的企业联系人。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, Integer, text
 

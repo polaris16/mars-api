@@ -1,4 +1,4 @@
-"""[新增] 录音会话中的单段语音及其 ASR 转写。"""
+"""录音会话中的单段语音及其 ASR 转写。"""
 
 from sqlalchemy import (
     BigInteger,

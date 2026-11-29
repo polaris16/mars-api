@@ -1,4 +1,4 @@
-"""[新增] 保存好友会话及最后提交的消息位置。"""
+"""保存好友会话及最后提交的消息位置。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Index, String, Uuid, text
 

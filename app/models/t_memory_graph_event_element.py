@@ -1,4 +1,4 @@
-"""[新增] 保存事件成员、来源版本和同一事件确认依据。"""
+"""保存事件成员、来源版本和同一事件确认依据。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, String, text
 

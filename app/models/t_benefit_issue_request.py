@@ -1,4 +1,4 @@
-"""[新增] 批量发放请求与全历史幂等标识。"""
+"""批量发放请求与全历史幂等标识。"""
 
 from sqlalchemy import (
     BigInteger,

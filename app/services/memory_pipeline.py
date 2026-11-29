@@ -86,7 +86,7 @@ class MemoryPipelineService:
             raise _problem(409, "AUDIO_SOURCE_REQUIRED")
         return Source(
             "audio_file", asset.content_sha256, asset_id=asset.id, key=asset.object_key,
-            size_bytes=asset.size_bytes,
+            size_bytes=asset.size_bytes, storage_target_code=asset.storage_target_code,
         ), asset.content_type
 
     @staticmethod
@@ -314,6 +314,9 @@ class MemoryPipelineService:
         if not model.available or payload["model_scope"] != self._model_scope(stage):
             raise ExtractionError("MODEL_CONFIGURATION_CHANGED")
         if model.external:
+            asset = db.get(MediaAsset, fragment.source_asset_id) if fragment.source_asset_id else None
+            if asset and not ObjectStorageService.permits_external_processing(asset.storage_target_code):
+                raise ExtractionError("SOURCE_AI_AUTHORIZATION_REQUIRED")
             provider = db.get(MemoryContributor, fragment.contributor_id)
             if provider is None or provider.is_del or provider.account_user_id != user.id or (
                 payload.get("authorized_author_id") != user.id
@@ -377,6 +380,8 @@ class MemoryPipelineService:
                 raise ExtractionError("WORKER_LEASE_EXPIRED")
             storage = storage or ObjectStorageService("")
             if stage == "asr":
+                if raw.storage_target_code is not None:
+                    storage = storage.for_target(raw.storage_target_code)
                 if raw.size_bytes > self.settings.ai_asr_max_audio_bytes:
                     raise ExtractionError("ASR_SOURCE_TOO_LARGE")
                 try:

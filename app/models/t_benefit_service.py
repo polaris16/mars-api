@@ -1,4 +1,4 @@
-"""[新增] 保存跨版本不变的服务目录编码。"""
+"""保存跨版本不变的服务目录编码。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, String, UniqueConstraint, text
 

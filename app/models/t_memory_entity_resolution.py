@@ -1,4 +1,4 @@
-"""[新增] 记忆所有者处理实体候选的历史记录。"""
+"""记忆所有者处理实体候选的历史记录。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Integer, String, UniqueConstraint
 

@@ -1,4 +1,4 @@
-"""[新增] 保存会话成员及成员的连续已读位置。"""
+"""保存会话成员及成员的连续已读位置。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, text
 

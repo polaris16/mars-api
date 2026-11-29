@@ -1,4 +1,4 @@
-"""[新增] 保存冲突组的版本化证据及定位。"""
+"""保存冲突组的版本化证据及定位。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB

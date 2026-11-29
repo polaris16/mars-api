@@ -1,4 +1,4 @@
-"""[新增] 用户拥有的 OSS 媒体对象及上传状态。"""
+"""用户拥有的 OSS 媒体对象及上传状态。"""
 
 from sqlalchemy import (
     BigInteger,
@@ -28,7 +28,6 @@ class MediaAsset(Base):
         PrimaryKeyConstraint("id", name="t_media_asset_pkey"),
         UniqueConstraint("object_key", name="t_media_asset_object_key_key"),
         CheckConstraint(
-            # [删除-旧] f"purpose IN ('recording', 'source', 'attachment', {PRODUCT_IMAGE_PURPOSES})",
             f"purpose IN ('recording', 'source', 'attachment', {PRODUCT_IMAGE_PURPOSES}, "
             f"{PARTNER_IMAGE_PURPOSES})",
             name="ck_t_media_asset_purpose",
@@ -83,7 +82,26 @@ class MediaAsset(Base):
             postgresql_where=text(
                 "is_del = false AND content_sha256 IS NOT NULL "
                 "AND upload_status IN ('uploaded', 'attached') "
-                "AND purpose <> 'experience_generated'"
+                "AND purpose <> 'experience_generated' AND storage_target_code IS NULL"
+            ),
+            sqlite_where=text(
+                "is_del = false AND content_sha256 IS NOT NULL "
+                "AND upload_status IN ('uploaded', 'attached') "
+                "AND purpose <> 'experience_generated' AND storage_target_code IS NULL"
+            ),
+        ),
+        Index(
+            "uq_t_media_asset_target_content", "storage_target_code", "uploaded_by_user_id",
+            "purpose", "content_sha256", "size_bytes", "media_type", unique=True,
+            postgresql_where=text(
+                "storage_target_code IS NOT NULL AND is_del = false "
+                "AND purpose = 'attachment' AND content_sha256 IS NOT NULL "
+                "AND upload_status IN ('uploaded', 'attached')"
+            ),
+            sqlite_where=text(
+                "storage_target_code IS NOT NULL AND is_del = false "
+                "AND purpose = 'attachment' AND content_sha256 IS NOT NULL "
+                "AND upload_status IN ('uploaded', 'attached')"
             ),
         ),
         # 用上传账户字段限定素材库查询。
@@ -100,7 +118,6 @@ class MediaAsset(Base):
         comment="上传账户ID",
     )
     purpose = Column(
-        # [删除-旧] String(30), nullable=False, comment="用途：录音、片段来源、附件、产品图、体验原照或成图"
         String(30),
         nullable=False,
         comment="用途：录音、片段来源、附件、产品体验图片、伙伴展示照或身份证照片",
@@ -110,6 +127,7 @@ class MediaAsset(Base):
     storage_region = Column(String(50), nullable=False, comment="对象存储地域")
     bucket_name = Column(String(63), nullable=False, comment="对象存储Bucket")
     object_key = Column(String(512), nullable=False, comment="对象存储唯一对象键")
+    storage_target_code = Column(String(40), comment="多地域上传所选存储目标编码，旧素材为空")
     original_filename = Column(String(255), nullable=True, comment="客户端原始文件名")
     content_type = Column(String(100), nullable=False, comment="文件MIME类型")
     expected_size_bytes = Column(BigInteger, nullable=False, comment="上传前声明文件大小")

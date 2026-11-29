@@ -1,4 +1,4 @@
-"""[新增] 权益发放记录可用的线下服务地点。"""
+"""权益发放记录可用的线下服务地点。"""
 
 from sqlalchemy import (
     BigInteger,

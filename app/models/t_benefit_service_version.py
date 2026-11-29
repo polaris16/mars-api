@@ -1,4 +1,4 @@
-"""[新增] 固定权益服务的说明、条款和交付口径。"""
+"""固定权益服务的说明、条款和交付口径。"""
 
 from sqlalchemy import (
     BigInteger,
