@@ -78,6 +78,16 @@ class SignedPut(BaseModel):
     required_headers: dict[str, str]
 
 
+class StsUpload(BaseModel):
+    type: Literal["sts"]
+    endpoint: str
+    access_key_id: str = Field(alias="AccessKeyId")
+    access_key_secret: str = Field(alias="AccessKeySecret")
+    security_token: str = Field(alias="SecurityToken")
+    expiration: datetime = Field(alias="Expiration")
+    required_headers: dict[str, str]
+
+
 class RegionalUploadRequired(BaseModel):
     status: Literal["upload_required"]
     client_file_id: UUID
@@ -87,7 +97,7 @@ class RegionalUploadRequired(BaseModel):
     bucket: str
     object_key: str
     expires_at: datetime
-    authorization: SignedPut
+    authorization: Annotated[SignedPut | StsUpload, Field(discriminator="type")]
 
 
 RegionalSourceResponse = Annotated[

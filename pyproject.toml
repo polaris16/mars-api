@@ -18,6 +18,8 @@ dependencies = [
     "uvicorn>=0.30,<1.0",
     "cryptography>=45,<49",
     "pillow>=11,<13",
+    "alibabacloud-sts20150401>=1,<3",
+    "oss2>=2.19,<3",
 ]
 
 [dependency-groups]

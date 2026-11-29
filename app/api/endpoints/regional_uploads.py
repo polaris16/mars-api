@@ -36,6 +36,15 @@ Attachments = Annotated[AttachmentUploadService, Depends(AttachmentUploadService
 
 def upload_result(result: dict) -> dict:
     if result["status"] == "upload_required":
+        sts = result.get("_sts")
+        if sts is not None:
+            credentials = sts.issue(result["_final_key"])
+            credentials["required_headers"]["Content-Type"] = result["_content_type"]
+            return {
+                **{name: value for name, value in result.items() if not name.startswith("_")},
+                "expires_at": min(result["expires_at"], credentials["Expiration"]),
+                "authorization": credentials,
+            }
         return {
             **result,
             "authorization": {
@@ -127,7 +136,13 @@ def authorize_attachments(
 ):
     response.headers["Cache-Control"] = "no-store"
     batch = attachments.authorize(db, user, session_id, body, storage, story=True, regional=True)
-    return {"items": [upload_result(item) for item in batch["items"]]}
+    items = []
+    for item in batch["items"]:
+        try:
+            items.append(upload_result(item))
+        except HTTPException as exc:
+            items.append(attachments._item_error(item["client_file_id"], exc, authorizing=True))
+    return {"items": items}
 
 
 @router.post(

@@ -1,13 +1,17 @@
 """[新增] 通过两个隔离 Mock 目标验证多地域直传和兼容读取。"""
 
 import json
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from time import monotonic
+from types import SimpleNamespace
 from uuid import uuid4
 
 from pydantic import SecretStr
 
 from app.core.config import get_settings
+from app.services import aliyun_oss_sts
+from app.services.object_storage_service import ObjectStorageService
 from app.services.memory_extraction_service import MemoryExtractionService, Source
 from test_attachment_batch_upload import PNG, client, login, memory_api
 
@@ -17,6 +21,120 @@ CONFIG = {
     "east": {"mode": "mock", "region": "cn-east", "bucket": "mock-east"},
     "west": {"mode": "mock", "region": "cn-west", "bucket": "mock-west"},
 }
+
+STS_TARGET = {
+    "mode": "s3",
+    "provider": "aliyun_oss",
+    "region": "cn-test",
+    "bucket": "mars-test",
+    "endpoint_url": "https://oss-cn-test.aliyuncs.com",
+    "access_key_id": "test-server-id",
+    "secret_access_key": "test-server-secret",
+    "upload_authorization": "sts",
+    "sts_role_arn": "acs:ram::123456789:role/upload",
+    "sts_endpoint": "sts.cn-test.aliyuncs.com",
+}
+
+
+def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch):
+    configure(monkeypatch, {"east": STS_TARGET})
+    client, owner, _ = memory_api
+    statements = []
+    file_data = PNG + b"sample"
+    files = {}
+    copies = []
+
+    class StsClient:
+        def __init__(self, config):
+            assert config.access_key_id == STS_TARGET["access_key_id"]
+
+        def assume_role_with_options(self, request, _options):
+            assert request.role_arn == STS_TARGET["sts_role_arn"]
+            statements.append(json.loads(request.policy)["Statement"][0])
+            return SimpleNamespace(
+                body=SimpleNamespace(
+                    credentials=SimpleNamespace(
+                        access_key_id="temporary-id",
+                        access_key_secret="temporary-secret",
+                        security_token="temporary-token",
+                        expiration=(datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+                    )
+                )
+            )
+
+    class Bucket:
+        def sign_url(self, method, key, ttl, *, slash_safe):
+            return "https://mars-test.oss-cn-test.aliyuncs.com/" + key
+
+        def object_exists(self, key):
+            return key in files
+
+        def head_object(self, key):
+            return SimpleNamespace(content_length=len(files[key]), headers={"ETag": '"example"'})
+
+        def get_bucket_versioning(self):
+            return SimpleNamespace(status=None)
+
+        def copy_object(self, bucket, staging, final, *, headers):
+            assert headers == {
+                "x-oss-forbid-overwrite": "true",
+                "x-oss-copy-source-if-match": '"example"',
+            }
+            copies.append((staging, final))
+            files[final] = files[staging]
+
+    def inspect(storage, key, max_bytes, *, validate_utf8):
+        data = files[key]
+        return len(data), "image/png", sha256(data).hexdigest(), data[:32]
+
+    monkeypatch.setattr(aliyun_oss_sts, "Client", StsClient)
+    monkeypatch.setattr(aliyun_oss_sts.AliyunOssSts, "_bucket", lambda _: Bucket())
+    monkeypatch.setattr(ObjectStorageService, "inspect_and_hash", inspect)
+    base = f"{V2}11/attachment-uploads"
+    item = upload_body("test.png", "image", "image/png", file_data)
+    response = client.post(f"{base}/batch", headers=owner, json={"items": [item]})
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    grant = response.json()["items"][0]
+    credentials = grant["authorization"]
+    assert (
+        credentials["type"],
+        credentials["AccessKeyId"],
+        credentials["AccessKeySecret"],
+        credentials["SecurityToken"],
+        credentials["required_headers"],
+    ) == (
+        "sts",
+        "temporary-id",
+        "temporary-secret",
+        "temporary-token",
+        {"Content-Type": "image/png"},
+    )
+    assert credentials["Expiration"]
+    staging = grant["object_key"]
+    assert staging.startswith("sts-staging/")
+    assert statements == [
+        {
+            "Effect": "Allow",
+            "Action": ["oss:PutObject"],
+            "Resource": [f"acs:oss:*:*:mars-test/{staging}"],
+        }
+    ]
+    files[staging] = file_data
+    payload = {
+        "items": [
+            {
+                "client_file_id": item["client_file_id"],
+                "asset_id": grant["asset_id"],
+                "upload_url": f"https://mars-test.oss-cn-test.aliyuncs.com/{staging}",
+            }
+        ]
+    }
+    reply = client.post(f"{base}/batch-complete-and-attach", headers=owner, json=payload)
+    assert reply.json()["items"][0]["status"] == "attached"
+    assert copies == [(staging, staging.removeprefix("sts-staging/"))]
+    attachments = client.get(f"{OLD}11/attachments", headers=owner).json()
+    assert attachments[0]["asset"]["download_url"].endswith("/" + copies[0][1])
 
 
 def configure(monkeypatch, targets=CONFIG):
@@ -198,8 +316,11 @@ def test_extraction_reads_regional_text_from_its_target(memory_api, monkeypatch)
     )
     assert reply.status_code == 200, reply.text
     source = Source(
-        "text_file", sha256(content).hexdigest(), key=grant["object_key"],
-        size_bytes=len(content), storage_target_code="west",
+        "text_file",
+        sha256(content).hexdigest(),
+        key=grant["object_key"],
+        size_bytes=len(content),
+        storage_target_code="west",
     )
     extraction = MemoryExtractionService()
     assert extraction._read_source(source, None, monotonic() + 10) == content.decode()

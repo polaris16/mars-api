@@ -36,6 +36,7 @@ class ObjectStorageService:
         settings = settings or get_settings()
         self.settings = settings
         self.target_code = target_code
+        self.sts = None
         self.public_base_url = public_base_url.rstrip("/")
         self.endpoint = (settings.object_storage_endpoint_url or "").rstrip("/")
         self.local_root: Path | None = None
@@ -131,7 +132,15 @@ class ObjectStorageService:
                 "object_storage_provider": target.get("provider", "s3"),
             }
         )
-        return ObjectStorageService(self.public_base_url, settings=settings, target_code=code)
+        storage = ObjectStorageService(self.public_base_url, settings=settings, target_code=code)
+        authorization = target.get("upload_authorization", "presigned_put")
+        if authorization == "sts" and mode == "s3" and storage.provider == "aliyun_oss":
+            from app.services.aliyun_oss_sts import AliyunOssSts
+
+            storage.sts = AliyunOssSts(storage, target)
+        elif authorization != "presigned_put":
+            raise HTTPException(503, "存储目标的上传凭证类型无效")
+        return storage
 
     def for_asset(self, asset) -> "ObjectStorageService":
         storage = self.for_target(asset.storage_target_code)
@@ -152,6 +161,8 @@ class ObjectStorageService:
         )
 
     def matches_upload_url(self, key: str, url: str) -> bool:
+        if self.sts is not None:
+            return self.sts.matches_receipt(key, url)
         if self.mode == "mock":
             try:
                 received = urlsplit(url)
@@ -188,6 +199,8 @@ class ObjectStorageService:
     def _presign(
         self, method: str, key: str, expires_in: int, content_type: str | None = None
     ) -> str:
+        if self.sts is not None:
+            return self.sts.sign_url(method, key, expires_in)
         now = datetime.now(timezone.utc)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         date = now.strftime("%Y%m%d")

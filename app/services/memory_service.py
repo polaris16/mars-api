@@ -629,6 +629,20 @@ class MemoryService:
             ttl_seconds = int((expires_at - datetime.now(timezone.utc)).total_seconds())
             if ttl_seconds < 1:
                 raise UploadItemError(409, "上传授权已失效", code="authorization_expired")
+        if asset.storage_target_code is not None and storage.sts is not None:
+            # [新增] 凭证在路由层签发，避免重放时在数据库锁内调用 STS。
+            return {
+                "reused": False,
+                "asset_id": asset.id,
+                "provider": asset.storage_provider,
+                "region": asset.storage_region,
+                "bucket": asset.bucket_name,
+                "object_key": storage.sts.staging_key(asset.object_key),
+                "expires_at": expires_at,
+                "_sts": storage.sts,
+                "_final_key": asset.object_key,
+                "_content_type": asset.content_type,
+            }
         return {
             "reused": False,
             "asset_id": asset.id,
@@ -1060,6 +1074,8 @@ class MemoryService:
         # Release the read transaction while the object is being downloaded and hashed.
         session.rollback()
         try:
+            if regional_session_id is not None and storage.sts is not None:
+                storage.sts.promote(object_key, expected_size)
             size, content_type, digest, prefix = storage.inspect_and_hash(
                 object_key,
                 expected_size,
