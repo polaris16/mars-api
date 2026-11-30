@@ -63,6 +63,18 @@ class Settings(BaseSettings):
     object_storage_v2_targets: SecretStr = SecretStr("{}")
     object_storage_v2_default_target: str | None = None
     object_storage_v2_fallbacks: dict[str, list[str]] = Field(default_factory=dict)
+    # [新增] 单个阿里云 STS 目标可直接通过 .env 配置。
+    object_storage_v2_aliyun_target_code: str | None = None
+    object_storage_aliyun_access_key_id: str = ""
+    object_storage_aliyun_access_key_secret: SecretStr = SecretStr("")
+    object_storage_aliyun_oss_region: str = ""
+    object_storage_aliyun_oss_endpoint_url: str = ""
+    object_storage_aliyun_oss_bucket: str = ""
+    object_storage_aliyun_sts_region: str = ""
+    object_storage_aliyun_sts_endpoint: str | None = None
+    object_storage_aliyun_sts_role_arn: str = ""
+    object_storage_aliyun_sts_session_name: str = "mars-oss-upload"
+    object_storage_aliyun_sts_duration_seconds: int = Field(default=900, ge=900, le=3600)
     user_avatar_public_base_url: str | None = None
     # Mock 用于产品体验联调，正式环境默认关闭生成。
     product_experience_provider: Literal["disabled", "mock"] = "disabled"

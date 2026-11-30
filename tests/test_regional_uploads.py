@@ -7,9 +7,10 @@ from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from pydantic import SecretStr
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.services import aliyun_oss_sts
 from app.services.object_storage_service import ObjectStorageService
 from app.services.memory_extraction_service import MemoryExtractionService, Source
@@ -36,8 +37,28 @@ STS_TARGET = {
 }
 
 
-def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch):
-    configure(monkeypatch, {"east": STS_TARGET})
+@pytest.mark.parametrize("flat_env", [False, True])
+def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch, flat_env):
+    configure(monkeypatch, {} if flat_env else {"east": STS_TARGET})
+    if flat_env:
+        values = {
+            "OBJECT_STORAGE_V2_ALIYUN_TARGET_CODE": "east",
+            "OBJECT_STORAGE_ALIYUN_ACCESS_KEY_ID": STS_TARGET["access_key_id"],
+            "OBJECT_STORAGE_ALIYUN_ACCESS_KEY_SECRET": STS_TARGET["secret_access_key"],
+            "OBJECT_STORAGE_ALIYUN_OSS_REGION": STS_TARGET["region"],
+            "OBJECT_STORAGE_ALIYUN_OSS_ENDPOINT_URL": STS_TARGET["endpoint_url"],
+            "OBJECT_STORAGE_ALIYUN_OSS_BUCKET": STS_TARGET["bucket"],
+            "OBJECT_STORAGE_ALIYUN_STS_REGION": "cn-test",
+            "OBJECT_STORAGE_ALIYUN_STS_ROLE_ARN": STS_TARGET["sts_role_arn"],
+            "OBJECT_STORAGE_ALIYUN_STS_SESSION_NAME": "mars-demo-session",
+            "OBJECT_STORAGE_ALIYUN_STS_DURATION_SECONDS": "1800",
+        }
+        for name, value in values.items():
+            monkeypatch.setenv(name, value)
+        parsed = Settings(_env_file=None)
+        for name in values:
+            monkeypatch.setattr(get_settings(), name.lower(), getattr(parsed, name.lower()))
+        monkeypatch.setattr(get_settings(), "object_storage_aliyun_sts_endpoint", None)
     client, owner, _ = memory_api
     statements = []
     file_data = PNG + b"sample"
@@ -47,9 +68,13 @@ def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch):
     class StsClient:
         def __init__(self, config):
             assert config.access_key_id == STS_TARGET["access_key_id"]
+            assert config.endpoint == STS_TARGET["sts_endpoint"]
 
         def assume_role_with_options(self, request, _options):
             assert request.role_arn == STS_TARGET["sts_role_arn"]
+            assert request.duration_seconds == (1800 if flat_env else 900)
+            if flat_env:
+                assert request.role_session_name == "mars-demo-session"
             statements.append(json.loads(request.policy)["Statement"][0])
             return SimpleNamespace(
                 body=SimpleNamespace(
@@ -140,6 +165,7 @@ def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch):
 def configure(monkeypatch, targets=CONFIG):
     settings = get_settings()
     monkeypatch.setattr(settings, "object_storage_v2_targets", SecretStr(json.dumps(targets)))
+    monkeypatch.setattr(settings, "object_storage_v2_aliyun_target_code", None)
     monkeypatch.setattr(settings, "object_storage_v2_default_target", "east")
     monkeypatch.setattr(settings, "object_storage_v2_fallbacks", {"east": ["west"]})
 

@@ -19,6 +19,7 @@ class AliyunOssSts:
         self.storage = storage
         self.role_arn = target.get("sts_role_arn")
         self.sts_endpoint = target.get("sts_endpoint")
+        self.session_name = target.get("sts_session_name")
         self.duration_seconds = target.get("sts_duration_seconds", 900)
         if (
             not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", storage.bucket)
@@ -26,6 +27,13 @@ class AliyunOssSts:
             or not re.fullmatch(r"acs:ram::[0-9]+:role/[A-Za-z0-9_.-]+", self.role_arn)
             or not isinstance(self.sts_endpoint, str)
             or not re.fullmatch(r"[a-z0-9][a-z0-9.-]+", self.sts_endpoint)
+            or (
+                self.session_name is not None
+                and (
+                    not isinstance(self.session_name, str)
+                    or not re.fullmatch(r"[A-Za-z0-9@._-]{2,32}", self.session_name)
+                )
+            )
             or type(self.duration_seconds) is not int
             or not 900 <= self.duration_seconds <= 3600
         ):
@@ -69,7 +77,7 @@ class AliyunOssSts:
             response = client.assume_role_with_options(
                 AssumeRoleRequest(
                     role_arn=self.role_arn,
-                    role_session_name=f"mars-{uuid4().hex[:24]}",
+                    role_session_name=self.session_name or f"mars-{uuid4().hex[:24]}",
                     duration_seconds=self.duration_seconds,
                     policy=json.dumps(policy),
                 ),

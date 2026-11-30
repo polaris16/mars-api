@@ -86,8 +86,32 @@ class ObjectStorageService:
     # [新增] 对象按已保存的目标定位，启停只影响新授权。
     @staticmethod
     def configured_targets() -> dict:
+        settings = get_settings()
         try:
-            targets = json.loads(get_settings().object_storage_v2_targets.get_secret_value())
+            targets = json.loads(settings.object_storage_v2_targets.get_secret_value())
+            if isinstance(targets, dict) and settings.object_storage_v2_aliyun_target_code:
+                code = settings.object_storage_v2_aliyun_target_code
+                if code in targets:
+                    raise ValueError
+                sts_region = settings.object_storage_aliyun_sts_region
+                targets[code] = {
+                    "mode": "s3",
+                    "provider": "aliyun_oss",
+                    "upload_authorization": "sts",
+                    "access_key_id": settings.object_storage_aliyun_access_key_id,
+                    "secret_access_key": settings.object_storage_aliyun_access_key_secret.get_secret_value(),
+                    "region": settings.object_storage_aliyun_oss_region,
+                    "endpoint_url": settings.object_storage_aliyun_oss_endpoint_url,
+                    "bucket": settings.object_storage_aliyun_oss_bucket,
+                    "sts_endpoint": settings.object_storage_aliyun_sts_endpoint or (
+                        f"sts.{sts_region}.aliyuncs.com"
+                        if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", sts_region)
+                        else None
+                    ),
+                    "sts_role_arn": settings.object_storage_aliyun_sts_role_arn,
+                    "sts_session_name": settings.object_storage_aliyun_sts_session_name,
+                    "sts_duration_seconds": settings.object_storage_aliyun_sts_duration_seconds,
+                }
             if not isinstance(targets, dict) or any(
                 not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", code) or not isinstance(value, dict)
                 for code, value in targets.items()
