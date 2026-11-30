@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models import User
 from app.schemas.user_profile import UserProfileUpdateRequest
+from app.services.user_avatar_service import release_current_avatar
 
 
 class UserService:
@@ -34,14 +35,20 @@ class UserService:
 
         with session.begin():
             current_user = session.scalar(
-                select(User).where(User.id == user.id, User.is_del.is_(False))
+                select(User)
+                .where(User.id == user.id, User.is_del.is_(False))
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
             if current_user is None:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在或已停用"
                 )
+            now = datetime.now(timezone.utc)
+            if "avatar_url" in updates and updates["avatar_url"] != current_user.avatar_url:
+                release_current_avatar(session, current_user, now)
             for field, value in updates.items():
                 setattr(current_user, field, value)
             current_user.updated_by = current_user.id
-            current_user.updated_at = datetime.now(timezone.utc)
+            current_user.updated_at = now
         return current_user

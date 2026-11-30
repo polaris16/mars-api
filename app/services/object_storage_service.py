@@ -366,6 +366,11 @@ class ObjectStorageService:
             raise HTTPException(status_code=404, detail="Mock 文件信息不存在") from exc
         return path, content_type
 
+    def prepare_uploaded_object(self, key: str, expected_size: int) -> None:
+        # STS 写入暂存区，正式对象在验证之前由服务端固定。
+        if self.sts is not None:
+            self.sts.promote(key, expected_size)
+
     def inspect_and_hash(
         self, key: str, max_bytes: int, validate_utf8: bool = False
     ) -> tuple[int, str, str, bytes]:

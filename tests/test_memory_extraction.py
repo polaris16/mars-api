@@ -151,7 +151,7 @@ def extraction_api(tmp_path, monkeypatch):
     with engine.begin() as db:
         db.execute(
             text("""CREATE TABLE t_user (
-            id INTEGER PRIMARY KEY, username TEXT, display_name TEXT, avatar_url TEXT, phone TEXT,
+            id INTEGER PRIMARY KEY, username TEXT, display_name TEXT, avatar_url TEXT, avatar_asset_id BIGINT, avatar_handle CHAR(32), phone TEXT,
             sex INTEGER, birth_date DATE, tags TEXT, user_role INTEGER, created_by INTEGER,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_by INTEGER,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, is_del BOOLEAN DEFAULT 0,

@@ -29,11 +29,11 @@ class MediaAsset(Base):
         UniqueConstraint("object_key", name="t_media_asset_object_key_key"),
         CheckConstraint(
             f"purpose IN ('recording', 'source', 'attachment', {PRODUCT_IMAGE_PURPOSES}, "
-            f"{PARTNER_IMAGE_PURPOSES})",
+            f"{PARTNER_IMAGE_PURPOSES}, 'user_avatar')",
             name="ck_t_media_asset_purpose",
         ),
         CheckConstraint(
-            f"purpose NOT IN ({PARTNER_IMAGE_PURPOSES}) OR media_type = 'image'",
+            f"purpose NOT IN ({PARTNER_IMAGE_PURPOSES}, 'user_avatar') OR media_type = 'image'",
             name="ck_t_media_asset_partner_image",
         ),
         CheckConstraint(

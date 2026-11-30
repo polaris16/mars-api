@@ -766,23 +766,32 @@ class MemoryService:
     # [新增] 在会话锁内确定首选存储。故障回退限于部署配置允许的目标。
     @staticmethod
     def _regional_storage(memory, storage, preferred_region):
+        primary, selected = MemoryService.select_regional_storage(
+            storage, preferred_region, memory.storage_target_code
+        )
+        memory.storage_target_code = primary
+        return selected
+
+    @staticmethod
+    def select_regional_storage(
+        storage: ObjectStorageService, preferred_region: str | None, primary: str | None = None
+    ) -> tuple[str, ObjectStorageService]:
         settings = get_settings()
         targets = storage.configured_targets()
-        if memory.storage_target_code is None:
+        if primary is None:
             default = settings.object_storage_v2_default_target
             if default is None:
                 raise UploadItemError(503, "Storage target unavailable", code="storage_target_unavailable", retryable=True)
             eligible = [default, *settings.object_storage_v2_fallbacks.get(default, [])]
-            memory.storage_target_code = next(
+            primary = next(
                 (code for code in eligible if targets.get(code, {}).get("region") == preferred_region
                  and preferred_region is not None and targets.get(code, {}).get("enabled", True)),
                 default,
             )
-        primary = memory.storage_target_code
         for code in [primary, *settings.object_storage_v2_fallbacks.get(primary, [])]:
             if code in targets and targets[code].get("enabled", True):
                 try:
-                    return storage.for_target(code)
+                    return primary, storage.for_target(code)
                 except HTTPException as exc:
                     if exc.status_code != 503:
                         raise
@@ -1074,8 +1083,8 @@ class MemoryService:
         # Release the read transaction while the object is being downloaded and hashed.
         session.rollback()
         try:
-            if regional_session_id is not None and storage.sts is not None:
-                storage.sts.promote(object_key, expected_size)
+            if regional_session_id is not None:
+                storage.prepare_uploaded_object(object_key, expected_size)
             size, content_type, digest, prefix = storage.inspect_and_hash(
                 object_key,
                 expected_size,

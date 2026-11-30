@@ -130,7 +130,7 @@ def client(monkeypatch) -> Generator[TestClient, None, None]:
             text("""
             CREATE TABLE t_user (
                 id INTEGER PRIMARY KEY, username VARCHAR(20) NOT NULL, display_name VARCHAR(100),
-                avatar_url VARCHAR(500), phone VARCHAR(20) NOT NULL, sex SMALLINT DEFAULT 0,
+                avatar_url VARCHAR(500), avatar_asset_id BIGINT, avatar_handle CHAR(32), phone VARCHAR(20) NOT NULL, sex SMALLINT DEFAULT 0,
                 birth_date DATE, tags TEXT, user_role SMALLINT DEFAULT 0, created_by BIGINT,
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by BIGINT,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

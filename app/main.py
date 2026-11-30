@@ -27,12 +27,12 @@ import uvicorn
 
 
 class MockStorageAccessFilter(logging.Filter):
-    """在访问日志中保留 Mock 文件路由，隐去可直接使用的签名。"""
+    """在访问日志中保留媒体路由，隐去可直接使用的签名和头像标识。"""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple) and len(record.args) == 5:
             client, method, path, protocol, status = record.args
-            for prefix in ("/api/mock-storage/upload/", "/api/mock-storage/download/"):
+            for prefix in ("/api/mock-storage/upload/", "/api/mock-storage/download/", "/api/avatars/"):
                 if isinstance(path, str) and path.startswith(prefix):
                     record.args = (client, method, prefix + "[redacted]", protocol, status)
                     break

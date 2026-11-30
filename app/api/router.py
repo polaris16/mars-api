@@ -11,6 +11,7 @@ from app.api.endpoints.users import router as users_router
 from app.api.endpoints.user_relationships import router as user_relationships_router
 from app.api.endpoints.memories import router as memories_router
 from app.api.endpoints.regional_uploads import router as regional_uploads_router
+from app.api.endpoints.user_avatars import router as user_avatars_router
 from app.api.endpoints.memory_extraction import router as memory_extraction_router
 from app.api.endpoints.memory_processing import router as memory_processing_router
 from app.api.endpoints.memory_review import router as memory_review_router
@@ -33,6 +34,7 @@ api_router.include_router(user_relationships_router)
 api_router.include_router(contacts_router)
 api_router.include_router(memories_router)  # 注册录音与素材管理路由。
 api_router.include_router(regional_uploads_router)
+api_router.include_router(user_avatars_router)
 api_router.include_router(memory_extraction_router)
 api_router.include_router(memory_processing_router)
 api_router.include_router(memory_review_router)  # 注册回忆录级核对与复验。

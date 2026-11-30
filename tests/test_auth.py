@@ -29,7 +29,7 @@ def client() -> Generator[TestClient, None, None]:
                 id INTEGER PRIMARY KEY,
                 username VARCHAR(20) NOT NULL,
                 display_name VARCHAR(100),
-                avatar_url VARCHAR(500),
+                avatar_url VARCHAR(500), avatar_asset_id BIGINT, avatar_handle CHAR(32),
                 phone VARCHAR(20) NOT NULL,
                 sex SMALLINT DEFAULT 0,
                 birth_date DATE,

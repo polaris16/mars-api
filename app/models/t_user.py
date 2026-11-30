@@ -1,6 +1,6 @@
 """SQLAlchemy model for the existing PostgreSQL t_user table."""
 
-from sqlalchemy import Column, Index, PrimaryKeyConstraint, text
+from sqlalchemy import Column, ForeignKey, Index, PrimaryKeyConstraint, text
 from sqlalchemy.dialects.postgresql import (
     ARRAY,
     BIGINT,
@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import (
     SMALLINT,
     TEXT,
     TIMESTAMP,
+    UUID,
     VARCHAR,
 )
 
@@ -21,6 +22,7 @@ class User(Base):
         PrimaryKeyConstraint("id", name="t_user_pkey"),
         Index("uk_user_phone", "phone", unique=True, postgresql_where=text("(is_del = false)")),
         Index("idx_user_tags", "tags", unique=False, postgresql_using="gin"),
+        Index("uq_t_user_avatar_handle", "avatar_handle", unique=True),
         Index(
             "uk_user_username", "username", unique=True, postgresql_where=text("(is_del = false)")
         ),
@@ -37,6 +39,14 @@ class User(Base):
     display_name = Column(VARCHAR(length=100), nullable=True, comment="显示名称/昵称")
     # 用户头像由客户端上传到文件存储后，将访问地址保存在此字段。
     avatar_url = Column(VARCHAR(length=500), nullable=True, comment="用户头像地址")
+    avatar_asset_id = Column(
+        BIGINT(),
+        ForeignKey(
+            "t_media_asset.id", name="fk_t_user_avatar_asset", ondelete="SET NULL", use_alter=True
+        ),
+        comment="当前用户头像关联的媒体对象ID",
+    )
+    avatar_handle = Column(UUID(as_uuid=True), comment="当前头像的随机读取标识")
     phone = Column(VARCHAR(length=20), nullable=False, comment="手机号码")
     sex = Column(
         SMALLINT(), nullable=True, server_default=text("0"), comment="性别 (0:未知, 1:男, 2:女)"

@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     object_storage_v2_targets: SecretStr = SecretStr("{}")
     object_storage_v2_default_target: str | None = None
     object_storage_v2_fallbacks: dict[str, list[str]] = Field(default_factory=dict)
+    user_avatar_public_base_url: str | None = None
     # Mock 用于产品体验联调，正式环境默认关闭生成。
     product_experience_provider: Literal["disabled", "mock"] = "disabled"
 
