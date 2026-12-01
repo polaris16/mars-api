@@ -78,11 +78,15 @@ from app.models.t_youth_partner_mark import YouthPartnerMark
 from app.models.t_chat_conversation import ChatConversation
 from app.models.t_chat_conversation_member import ChatConversationMember
 from app.models.t_chat_message import ChatMessage
+from app.models.t_family_prompt import FamilyPrompt
+from app.models.t_family_prompt_permission import FamilyPromptPermission
 
 # [修改-旧] 原有导出列表；保留旧代码，新增模型需一并导出。
 # __all__ = ["Base", "User", "AuthSession", "InterestDomain", "UserInterest", "Topic", "TopicInterest", "TopicParticipant"]
 # 将录音与媒体模型注册到公开导出列表。
 __all__ = [
+    "FamilyPrompt",
+    "FamilyPromptPermission",
     "Base",
     "User",
     "AuthSession",

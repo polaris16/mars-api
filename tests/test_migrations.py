@@ -1,5 +1,6 @@
 """在临时 SQLite 数据库验证真实迁移流程，不访问 PostgreSQL。"""
 
+import re
 from io import StringIO
 from pathlib import Path
 from shutil import copyfile
@@ -293,3 +294,17 @@ def test_attachment_copy_migration_keeps_existing_links_and_restores_unique_inde
     ) < downgrade_sql.index("DROP INDEX idx_t_fragment_attachment_active_asset")
     assert "ALTER TABLE t_fragment_attachment DROP COLUMN client_file_id;" in downgrade_sql
     assert "DELETE FROM t_fragment_attachment" not in downgrade_sql
+
+
+def test_media_purpose_comment_matches_model_at_migration_head():
+    """[新增] 家人点题起的迁移应将媒体用途注释更新至当前 Model。"""
+    output = StringIO()
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"), output_buffer=output)
+    command.upgrade(config, "20261130_01:head", sql=True)
+    comments = re.findall(
+        r"^COMMENT ON COLUMN t_media_asset\.purpose IS '((?:[^']|'')*)';$",
+        output.getvalue(),
+        re.M,
+    )
+    assert comments, "迁移应更新媒体用途的字段注释"
+    assert comments[-1].replace("''", "'") == Base.metadata.tables["t_media_asset"].c.purpose.comment

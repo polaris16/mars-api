@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Integer, create_engine, event, text
+from sqlalchemy import Integer, create_engine, event, text, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -15,6 +15,8 @@ from app.core.config import get_settings
 from app.db.database import get_db
 from app.main import app
 from app.models import (
+    FamilyPrompt,
+    FamilyPromptPermission,
     FragmentAttachment,
     MediaAsset,
     MemoryContributor,
@@ -22,6 +24,7 @@ from app.models import (
     MemorySession,
     MemorySessionMember,
     Topic,
+    UserRelationship,
 )
 from app.services import user_relationship_service
 from app.services.object_storage_service import get_object_storage_service
@@ -177,6 +180,9 @@ def client(monkeypatch) -> Generator[TestClient, None, None]:
             {"now": now},
         )
         for model in (
+            FamilyPrompt,
+            FamilyPromptPermission,
+            MemorySession,
             MemorySessionMember,
             MemoryContributor,
             MemoryFragment,
@@ -203,6 +209,8 @@ def client(monkeypatch) -> Generator[TestClient, None, None]:
                     MediaAsset,
                     FragmentAttachment,
                     Topic,
+                    FamilyPromptPermission,
+                    FamilyPrompt,
                 )
             ],
         )
@@ -253,6 +261,41 @@ def confirm_relationship(client, initiator, invitee, *, user_id, kind, code):
     accepted = client.post(f"{RELATIONSHIPS}/{relation_id}/accept", headers=invitee)
     assert accepted.status_code == 200, accepted.text
     return relation_id
+
+
+def test_lock_active_contact_rechecks_group_after_lock(client, monkeypatch):
+    """[新增] 模拟锁到手时关系已变更，验证写操作使用重新查询的状态。"""
+    alice = login(client, "13800000001")
+    bob = login(client, "13800000002")
+    relationship_id = confirm_relationship(
+        client, alice, bob, user_id=2, kind="contact", code="contact_of"
+    )
+    service = user_relationship_service.UserRelationshipService
+    original_lock = service.lock_relationship_group
+    locked_ids = []
+
+    def lock_after_revocation(session, pair_id):
+        rows = original_lock(session, pair_id)
+        locked_ids.extend(row.id for row in rows)
+        session.execute(
+            update(UserRelationship)
+            .where(UserRelationship.relationship_pair_id == pair_id)
+            .values(status="revoked")
+        )
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "lock_relationship_group", staticmethod(lock_after_revocation))
+        response = client.post(
+            "/api/users/me/family-prompt-permissions", headers=alice, json={"sender_user_id": 2}
+        )
+    assert response.status_code == 404
+    assert len(locked_ids) == 2 and locked_ids == sorted(locked_ids)
+    assert locked_ids[0] == relationship_id
+    retry = client.post(
+        "/api/users/me/family-prompt-permissions", headers=alice, json={"sender_user_id": 2}
+    )
+    assert retry.status_code == 201
 
 
 def register_material_contributor(client, owner, relative, role):

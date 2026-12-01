@@ -13,7 +13,8 @@ from app.api.endpoints.regional_uploads import upload_result
 from app.db.database import get_db
 from app.schemas.regional_upload import RegionalSourceResponse
 from app.schemas.user_avatar import AvatarComplete, AvatarCompleteView, AvatarUpload
-from app.services.memory_service import UploadItemError
+# [删除-旧] from app.services.memory_service import UploadItemError
+from app.services.upload_verification import UploadItemError
 from app.services.object_storage_service import ObjectStorageService, get_object_storage_service
 from app.services.user_avatar_service import UserAvatarService
 

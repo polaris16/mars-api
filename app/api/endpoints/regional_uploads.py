@@ -23,7 +23,9 @@ from app.schemas.regional_upload import (
     RegionalSourceUpload,
 )
 from app.services.attachment_upload_service import AttachmentUploadService
-from app.services.memory_service import MemoryService, UploadItemError
+# [删除-旧] from app.services.memory_service import MemoryService, UploadItemError
+from app.services.memory_service import MemoryService
+from app.services.upload_verification import UploadItemError
 from app.services.object_storage_service import ObjectStorageService, get_object_storage_service
 
 router = APIRouter(prefix="/v2/recording-sessions/{session_id}", tags=["故事多地域上传"])

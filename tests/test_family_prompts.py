@@ -1,0 +1,289 @@
+"""[新增] 通过好友关系和 V2 Mock 直传验证家人点题闭环。"""
+
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from uuid import uuid4
+
+from PIL import Image
+
+from app.db.database import get_db
+from app.main import app
+from app.models import FamilyPrompt, MemoryFragment, MemorySession
+from app.services.memory_pipeline import MemoryPipelineService
+from test_attachment_batch_upload import client, login, memory_api
+from test_regional_uploads import configure, put, upload_body
+from test_user_relationships import RELATIONSHIPS, confirm_relationship
+
+BASE = "/api/users/me/family-prompts"
+PERMISSIONS = "/api/users/me/family-prompt-permissions"
+MEMORY = "/api/recording-sessions"
+V2 = "/api/v2"
+
+
+def send_prompt(client, sender, permission_id, title):
+    draft = {"permission_id": permission_id, "client_prompt_id": str(uuid4()), "title": title}
+    reply = client.post(BASE, headers=sender, json=draft)
+    assert reply.status_code == 201, reply.text
+    prompt = reply.json()["id"]
+    assert client.post(BASE, headers=sender, json=draft).json()["id"] == prompt
+    assert (
+        client.post(BASE, headers=sender, json={**draft, "title": "另一个标题"}).status_code == 409
+    )
+    assert client.post(f"{BASE}/{prompt}/send", headers=sender).status_code == 409
+    buf = BytesIO()
+    Image.new("RGB", (20, 20), "green").save(buf, format="PNG")
+    image = buf.getvalue()
+    media_path = f"{V2}/users/me/family-prompts/{prompt}/media"
+    request = upload_body("photo.png", "image", "image/png", image)
+    response = client.post(f"{media_path}/upload-authorizations", headers=sender, json=request)
+    assert response.status_code == 200, response.text
+    grant = response.json()
+    put(client, grant, image)
+    response = client.post(
+        f"{media_path}/complete",
+        headers=sender,
+        json={
+            "asset_id": grant["asset_id"],
+            "client_file_id": request["client_file_id"],
+        },
+    )
+    assert response.json()["status"] == "bound", response.text
+    response = client.post(f"{BASE}/{prompt}/send", headers=sender)
+    assert response.status_code == 200 and response.json()["status"] == "sent", response.text
+    return prompt, image
+
+
+def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
+    client, recipient, _ = memory_api
+    configure(monkeypatch)
+    monkeypatch.setattr(MemoryPipelineService, "prepare", lambda *args, **kwargs: "ASR_UNAVAILABLE")
+    sender = login(client, "13800000002")
+    stranger = login(client, "13800000003")
+    body = {"sender_user_id": 2}
+    assert client.post(PERMISSIONS, headers=recipient, json=body).status_code == 404
+    relation = confirm_relationship(
+        client, recipient, sender, user_id=2, kind="contact", code="contact_of"
+    )
+    grant = client.post(PERMISSIONS, headers=recipient, json=body)
+    assert grant.status_code == 201, grant.text
+    permission_id = grant.json()["id"]
+    assert client.post(PERMISSIONS, headers=recipient, json=body).status_code == 200
+    assert client.get(f"{PERMISSIONS}?direction=received", headers=sender).json()["total"] == 1
+
+    prompt, image = send_prompt(client, sender, permission_id, "老照片")
+    path = f"{BASE}/{prompt}"
+    assert client.get(path, headers=stranger).status_code == 404
+    feed = client.get(BASE, headers=recipient).json()
+    assert feed["total"] == 1
+    assert feed["items"][0]["recording_status"] == "not_started"
+    assert client.get(feed["items"][0]["media"]["preview_url"]).content == image
+    assert client.get(path, headers=recipient).json().get("session_id") is None
+    assert client.post(f"{path}/start-recording", headers=sender).status_code == 404
+    response = client.post(f"{path}/start-recording", headers=recipient)
+    assert response.status_code == 201, response.text
+    session_id = response.json()["session_id"]
+    assert (
+        client.post(f"{path}/start-recording", headers=recipient).json()["session_id"] == session_id
+    )
+    assert "session_id" not in client.get(path, headers=sender).json()
+    assert client.get(f"{MEMORY}/{session_id}", headers=sender).status_code == 404
+
+    wav = b"RIFF\x00\x00\x00\x00WAVE"
+    sources = f"{V2}/recording-sessions/{session_id}/source-uploads"
+    body = {**upload_body("story.wav", "audio", "audio/wav", wav), "purpose": "recording"}
+    response = client.post(sources, headers=recipient, json=body)
+    assert response.status_code == 200, response.text
+    upload = response.json()
+    put(client, upload, wav)
+    confirmed = client.post(
+        f"{sources}/{upload['asset_id']}/complete",
+        headers=recipient,
+        json={
+            "client_file_id": body["client_file_id"],
+        },
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.get(path, headers=recipient).json()["recording_status"] == "in_progress"
+    reply = client.post(
+        f"{MEMORY}/{session_id}/fragments",
+        headers=recipient,
+        json={
+            "source_type": "audio",
+            "source_asset_id": confirmed.json()["id"],
+        },
+    )
+    assert reply.status_code == 201, reply.text
+    assert client.get(BASE + "?recording_status=recorded", headers=recipient).json()["total"] == 1
+    assert client.post(f"{RELATIONSHIPS}/{relation}/revoke", headers=recipient).status_code == 200
+    assert client.get(BASE, headers=recipient).json()["total"] == 0
+    assert client.get(path, headers=recipient).status_code == 404
+    assert client.get(f"{MEMORY}/{session_id}", headers=recipient).json()["fragment_count"] == 1
+    confirm_relationship(client, recipient, sender, user_id=2, kind="contact", code="contact_of")
+    renewed = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["id"]
+    assert renewed != permission_id
+    assert client.get(BASE, headers=recipient).json()["total"] == 0
+    second, _ = send_prompt(client, sender, renewed, "另一个故事")
+    newer = client.post(f"{BASE}/{second}/start-recording", headers=recipient).json()["session_id"]
+    assert newer != session_id
+    assert client.delete(f"{BASE}/{second}", headers=sender).status_code == 200
+    assert client.get(f"{MEMORY}/{newer}", headers=recipient).status_code == 200
+
+
+def test_family_prompt_list_sort_and_pagination(memory_api, monkeypatch):
+    """[新增] 默认排序、稳定翻页和先授权或状态过滤再统计。"""
+    client, recipient, _ = memory_api
+    configure(monkeypatch)
+    sender = login(client, "13800000002")
+    other = login(client, "13800000003")
+    confirm_relationship(client, recipient, sender, user_id=2, kind="contact", code="contact_of")
+    confirm_relationship(client, recipient, other, user_id=3, kind="contact", code="contact_of")
+
+    def list_ids(path, headers, expected, *, total=None, **params):
+        response = client.get(path, headers=headers, params=params)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert (page["page"], page["page_size"]) == (
+            params.get("page", 1), params.get("page_size", 20)
+        )
+        assert page["total"] == (len(expected) if total is None else total)
+        assert [item["id"] for item in page["items"]] == expected
+
+    first = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["id"]
+    second = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 3}).json()["id"]
+    list_ids(PERMISSIONS, recipient, [second, first])
+    list_ids(PERMISSIONS, recipient, [second], total=2, sort="id_asc", page=2, page_size=1)
+    list_ids(PERMISSIONS, recipient, [second, first], sort="id_desc", paginate=True)
+
+    a, _ = send_prompt(client, sender, first, "第一张")
+    b, _ = send_prompt(client, sender, first, "第二张")
+    c, _ = send_prompt(client, sender, first, "第三张")
+    draft = client.post(
+        BASE,
+        headers=sender,
+        json={"permission_id": first, "client_prompt_id": str(uuid4()), "title": "草稿"},
+    ).json()["id"]
+    now = datetime.now(timezone.utc)
+    with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
+        db.get(FamilyPrompt, a).created_at = now
+        db.get(FamilyPrompt, a).sent_at = now + timedelta(minutes=4)
+        for item in (b, c):
+            db.get(FamilyPrompt, item).created_at = now + timedelta(minutes=1)
+            db.get(FamilyPrompt, item).sent_at = now + timedelta(minutes=3)
+        db.get(FamilyPrompt, draft).created_at = now + timedelta(minutes=2)
+
+    list_ids(BASE, recipient, [a, c, b])
+    list_ids(BASE, recipient, [b], total=3, sort="sent_at_asc", page=2, page_size=1)
+    list_ids(BASE, recipient, [c, b, a], sort="created_at_desc")
+    list_ids(BASE, sender, [draft, c, b, a], direction="sent")
+    list_ids(BASE, sender, [a, c, b, draft], direction="sent", sort="created_at_asc")
+    list_ids(BASE, sender, [a, c, b, draft], direction="sent", sort="sent_at_desc")
+    assert client.post(f"{BASE}/{b}/start-recording", headers=recipient).status_code == 201
+    list_ids(
+        BASE, recipient, [a], total=2, sort="sent_at_asc",
+        page=2, page_size=1, recording_status="not_started",
+    )
+
+    assert client.delete(f"{PERMISSIONS}/{first}", headers=recipient).status_code == 200
+    list_ids(PERMISSIONS, sender, [], direction="received", sort="id_asc")
+    list_ids(BASE, recipient, [], sort="created_at_asc")
+    for path in (PERMISSIONS, BASE):
+        for params in ({"sort": "unsupported"}, {"paginate": False}):
+            assert client.get(path, headers=recipient, params=params).status_code == 422
+
+
+def test_family_prompt_complete_shares_current_recordings_only(memory_api, monkeypatch):
+    """[新增] 完成、历史、只读分享及撤回均走实际接口。"""
+    client, recipient, _ = memory_api
+    configure(monkeypatch)
+    monkeypatch.setattr(MemoryPipelineService, "prepare", lambda *args, **kwargs: None)
+    sender = login(client, "13800000002")
+    stranger = login(client, "13800000003")
+    relation_id = confirm_relationship(
+        client, recipient, sender, user_id=2, kind="contact", code="contact_of"
+    )
+    permission = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2})
+    assert permission.status_code == 201, permission.text
+    prompt, _ = send_prompt(client, sender, permission.json()["id"], "旧时故事")
+    path = f"{BASE}/{prompt}"
+    assert client.get(f"{path}/story", headers=sender).status_code == 404
+    assert client.post(f"{path}/complete", headers=sender).status_code == 404
+    assert client.post(f"{path}/complete", headers=recipient).status_code == 409
+    started = client.post(f"{path}/start-recording", headers=recipient)
+    assert started.status_code == 201, started.text
+    session_id = started.json()["session_id"]
+    story = f"{MEMORY}/{session_id}"
+    sources = f"{V2}/recording-sessions/{session_id}/source-uploads"
+    assert client.post(f"{path}/complete", headers=recipient).status_code == 409
+
+    def record(marker, transcript):
+        wav = b"RIFF\x00\x00\x00\x00WAVE" + marker
+        body = {**upload_body("story.wav", "audio", "audio/wav", wav), "purpose": "recording"}
+        authorization = client.post(sources, headers=recipient, json=body)
+        assert authorization.status_code == 200, authorization.text
+        grant = authorization.json()
+        put(client, grant, wav)
+        confirmed = client.post(
+            f"{sources}/{grant['asset_id']}/complete",
+            headers=recipient,
+            json={"client_file_id": body["client_file_id"], "duration_ms": 1500},
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        saved = client.post(
+            f"{story}/fragments",
+            headers=recipient,
+            json={
+                "source_type": "audio",
+                "source_asset_id": confirmed.json()["id"],
+            },
+        )
+        assert saved.status_code == 201, saved.text
+        fragment_id = saved.json()["id"]
+        # 模拟服务端 ASR 已提交转写，上传音频的客户端不能同时提供原始转写。
+        with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
+            db.get(MemoryFragment, fragment_id).transcript_raw = transcript
+        return fragment_id, wav
+
+    first, audio = record(b"A", "这段故事可以分享")
+    assert client.get(BASE, headers=recipient).json()["items"][0]["recording_status"] == "recorded"
+    completed = client.post(f"{path}/complete", headers=recipient)
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["recording_status"] == "completed"
+    assert client.get(BASE, headers=recipient).json()["total"] == 0
+    for headers, direction in ((recipient, "received"), (sender, "sent")):
+        response = client.get(
+            BASE, headers=headers, params={"direction": direction, "recording_status": "completed"}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["items"][0]["recording_status"] == "completed"
+    assert "session_id" not in client.get(path, headers=sender).json()
+    record(b"B", "后来补充的录音保持私有")
+    assert client.post(f"{path}/complete", headers=recipient).json() == completed.json()
+
+    shared = client.get(f"{path}/story", headers=sender)
+    assert shared.status_code == 200, shared.text
+    assert shared.headers["Cache-Control"] == "no-store"
+    assert "session_id" not in shared.json()
+    [fragment] = shared.json()["fragments"]
+    assert fragment["id"] == first and fragment["transcript"] == "这段故事可以分享"
+    assert fragment["duration_ms"] == 1500
+    assert client.get(fragment["audio_url"]).content == audio
+    assert client.get(f"{path}/story", headers=stranger).status_code == 404
+    assert client.get(story, headers=sender).status_code == 404
+    assert client.delete(f"{path}/story-share", headers=sender).status_code == 404
+
+    with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
+        db.get(MemorySession, session_id).visibility = "secret"
+    assert client.get(f"{path}/story", headers=sender).status_code == 404
+    with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
+        db.get(MemorySession, session_id).visibility = "private"
+    assert client.get(f"{path}/story", headers=sender).status_code == 200
+
+    revoked = client.delete(f"{path}/story-share", headers=recipient)
+    assert revoked.status_code == 200 and revoked.json()["story_share_revoked_at"]
+    assert client.delete(f"{path}/story-share", headers=recipient).json() == revoked.json()
+    assert client.get(f"{path}/story", headers=sender).status_code == 404
+    assert client.post(f"{path}/complete", headers=recipient).json() == revoked.json()
+    assert client.post(f"{RELATIONSHIPS}/{relation_id}/revoke", headers=sender).status_code == 200
+    assert client.get(f"{path}/story", headers=sender).status_code == 404
+    assert client.get(story, headers=recipient).json()["fragment_count"] == 2

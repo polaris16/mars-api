@@ -11,6 +11,7 @@ from sqlalchemy import and_, or_, select
 
 from app.core.config import get_settings
 from app.models import MediaAsset, ProductExperiencePreview, ProductExperienceRound
+from app.services import aliyun_try_on
 from app.services.benefit_common import new_row, now_utc, utc
 from app.services.product_experience import close_round, round_status
 from app.services.product_media import (
@@ -20,6 +21,7 @@ from app.services.product_media import (
     OUTPUT_TYPE,
     PERSON_IMAGE,
     PRODUCT_IMAGE,
+    decode_image,
     encode_jpeg,
     read_verified_image,
 )
@@ -152,6 +154,18 @@ def _mock_images(photo, reference, storage):
     return [(encode_jpeg(image), image.size) for image in (preview, person)]
 
 
+def _try_on_images(data: bytes):
+    """从供应商成图派生预览，完整图与小图来自同一次试穿。"""
+    content_type = "image/png" if data.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
+    try:
+        with decode_image(data, content_type) as image:
+            output = (encode_jpeg(image), image.size)
+            image.thumbnail((540, 720), Image.Resampling.LANCZOS)
+            return [(encode_jpeg(image), image.size), output]
+    except HTTPException:
+        raise HTTPException(502, "阿里云返回的成图无法解码") from None
+
+
 def _stage_objects(db, storage, claim, images):
     with db.begin():
         run = _locked_run(db, claim)
@@ -183,7 +197,7 @@ def _stage_objects(db, storage, claim, images):
         return [(row.id, row.object_key) for row in rows]
 
 
-def _publish(db, claim, staged, images):
+def _publish(db, claim, staged, images, provider_request_id=None):
     with db.begin():
         run = _locked_run(db, claim)
         if run is None:
@@ -196,6 +210,7 @@ def _publish(db, claim, staged, images):
             row.width_px, row.height_px = dimensions
             row.purge_after = utc(round_row.expires_at) + PURGE_GRACE
         job.preview_asset_id, job.output_asset_id = staged[0][0], staged[1][0]
+        job.provider_job_id = provider_request_id
         job.status, job.finished_at, job.updated_at = "succeeded", now, now
         job.lease_token = job.lease_until = None
         round_row.preview_reserved -= 1
@@ -223,7 +238,8 @@ def _handle_failure(db, claim, retryable):
 
 
 def run_next_preview(db, storage) -> bool:
-    if get_settings().product_experience_provider == "disabled":
+    settings = get_settings()
+    if settings.product_experience_provider == "disabled":
         return False
     claim, did_work = claim_preview(db)
     if claim is None:
@@ -233,9 +249,17 @@ def run_next_preview(db, storage) -> bool:
         if inputs is None:
             return True
         photo, reference, provider = inputs
-        if provider != "mock":
+        # [删除-旧] if provider != "mock":
+        #     raise HTTPException(503, detail="处理提供方未配置")
+        # images = _mock_images(photo, reference, storage)
+        provider_request_id = None
+        if provider == "mock":
+            images = _mock_images(photo, reference, storage)
+        elif provider == aliyun_try_on.PROVIDER:
+            data, provider_request_id = aliyun_try_on.generate(settings, storage, photo, reference)
+            images = _try_on_images(data)
+        else:
             raise HTTPException(503, detail="处理提供方未配置")
-        images = _mock_images(photo, reference, storage)
         if any(len(data) > MAX_UPLOAD_BYTES for data, _ in images):
             raise HTTPException(422, detail="生成图超出处理上限")
         staged = _stage_objects(db, storage, claim, images)
@@ -243,7 +267,7 @@ def run_next_preview(db, storage) -> bool:
             return True
         for (_, key), (data, _) in zip(staged, images, strict=True):
             storage.write_generated_image(key, data, OUTPUT_TYPE)
-        _publish(db, claim, staged, images)
+        _publish(db, claim, staged, images, provider_request_id)
     except HTTPException as exc:
         LOGGER.info("Product preview %s failed with status %s", claim[0], exc.status_code)
         _handle_failure(db, claim, retryable=exc.status_code >= 500)

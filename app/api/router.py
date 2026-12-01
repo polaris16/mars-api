@@ -22,6 +22,7 @@ from app.api.endpoints.product_experience import router as product_experience_ro
 from app.api.endpoints.youth_partners import router as youth_partners_router
 from app.api.endpoints.youth_partner_calendar import router as youth_partner_calendar_router
 from app.api.endpoints.chat import router as chat_router
+from app.api.endpoints.family_prompts import router as family_prompts_router
 
 api_router = APIRouter()
 api_router.include_router(auth_router)  # 注册认证接口。
@@ -45,3 +46,4 @@ api_router.include_router(product_experience_router)  # 产品目录、体验和
 api_router.include_router(youth_partners_router)
 api_router.include_router(youth_partner_calendar_router)
 api_router.include_router(chat_router)
+api_router.include_router(family_prompts_router)

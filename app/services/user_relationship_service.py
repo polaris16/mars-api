@@ -9,8 +9,8 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, status
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, aliased
-from sqlalchemy.sql import ColumnElement
-from sqlalchemy.sql.selectable import Subquery
+from sqlalchemy.sql import ColumnElement, SQLColumnExpression
+from sqlalchemy.sql.selectable import Select, Subquery
 
 from app.models import MemoryContributor, MemorySession, User, UserRelationship
 from app.schemas.list_sort import CreatedAtSort
@@ -233,6 +233,9 @@ class UserRelationshipService:
         relation = UserRelationship
         inverse = aliased(relation)
         return and_(
+            relation.relationship_type == "contact",
+            relation.relation_code == "contact_of",
+            relation.is_del.is_(False),
             relation.status == "active",
             or_(relation.valid_from.is_(None), relation.valid_from <= now),
             or_(relation.valid_until.is_(None), relation.valid_until > now),
@@ -249,6 +252,83 @@ class UserRelationshipService:
                 or_(inverse.valid_until.is_(None), inverse.valid_until > now),
             )
             .exists(),
+        )
+
+    # [新增] 统一查询业务可用的双向好友关系，允许在列表中按关系组或定向记录做关联查询。
+    @classmethod
+    def _active_contacts(
+        cls,
+        subject_id: int | SQLColumnExpression[int],
+        related_id: int | SQLColumnExpression[int],
+        now: datetime,
+    ) -> Select[tuple[UserRelationship]]:
+        relation = UserRelationship
+        active_users = select(User.id).where(User.is_del.is_(False)).correlate(relation)
+        return (
+            select(relation)
+            .where(
+                relation.subject_user_id == subject_id,
+                relation.related_user_id == related_id,
+                cls._current_contact(now),
+                active_users.where(User.id == relation.subject_user_id).exists(),
+                active_users.where(User.id == relation.related_user_id).exists(),
+            )
+            .correlate_except(relation)
+        )
+
+    @classmethod
+    def active_contact_exists(
+        cls,
+        subject_id: int | SQLColumnExpression[int],
+        related_id: int | SQLColumnExpression[int],
+        now: datetime,
+        *,
+        pair_id: uuid.UUID | SQLColumnExpression[uuid.UUID] | None = None,
+        relationship_id: int | SQLColumnExpression[int] | None = None,
+    ) -> ColumnElement[bool]:
+        """验证有效好友，可固定到原关系组或原定向关系，避免重新加好友恢复旧授权。"""
+        query = cls._active_contacts(subject_id, related_id, now)
+        if pair_id is not None:
+            query = query.where(UserRelationship.relationship_pair_id == pair_id)
+        if relationship_id is not None:
+            query = query.where(UserRelationship.id == relationship_id)
+        return query.with_only_columns(UserRelationship.id).exists()
+
+    @staticmethod
+    def lock_relationship_group(session: Session, pair_id: uuid.UUID) -> list[UserRelationship]:
+        """在调用方事务内按行 ID 加锁，并重新读取整个关系组。"""
+        ordered = (
+            select(UserRelationship)
+            .where(
+                UserRelationship.relationship_pair_id == pair_id,
+                UserRelationship.is_del.is_(False),
+            )
+            .order_by(UserRelationship.id)
+            .with_for_update()
+        )
+        # 先锁原邀请行，第二条查询才能读到并发接受邀请时刚创建的反向关系。
+        session.scalar(ordered.with_only_columns(UserRelationship.id).limit(1))
+        return list(session.scalars(ordered.execution_options(populate_existing=True)))
+
+    @classmethod
+    def lock_active_contact(
+        cls, session: Session, subject_id: int, related_id: int
+    ) -> UserRelationship | None:
+        """选定最近的有效好友组，加锁后复核该组，供新业务授权使用。"""
+        relation = UserRelationship
+        query = cls._active_contacts(subject_id, related_id, datetime.now(timezone.utc))
+        pair_id = session.scalar(
+            query.with_only_columns(relation.relationship_pair_id)
+            .order_by(relation.id.desc())
+            .limit(1)
+        )
+        if pair_id is None:
+            return None
+        cls.lock_relationship_group(session, pair_id)
+        return session.scalar(
+            cls._active_contacts(subject_id, related_id, datetime.now(timezone.utc))
+            .where(relation.relationship_pair_id == pair_id)
+            .execution_options(populate_existing=True)
         )
 
     # 联系人与待处理申请按生效条件过滤，再计算总数和分页。
@@ -639,29 +719,31 @@ class UserRelationshipService:
             )
             if pair_id is None:
                 raise self._not_found()
-            # 与接受邀请共用原邀请行的锁，再用新查询读出可能刚写入的反向关系。
-            session.scalar(
-                select(UserRelationship.id)
-                .where(
-                    UserRelationship.relationship_pair_id == pair_id,
-                    UserRelationship.is_del.is_(False),
-                )
-                .order_by(UserRelationship.id)
-                .limit(1)
-                .with_for_update()
-            )
+            # [删除-旧] 与接受邀请共用原邀请行的锁，再用新查询读出可能刚写入的反向关系。
+            # session.scalar(
+            #     select(UserRelationship.id)
+            #     .where(
+            #         UserRelationship.relationship_pair_id == pair_id,
+            #         UserRelationship.is_del.is_(False),
+            #     )
+            #     .order_by(UserRelationship.id)
+            #     .limit(1)
+            #     .with_for_update()
+            # )
             # Acquire the group locks in the same order, regardless of which row was requested.
-            pair = list(
-                session.scalars(
-                    select(UserRelationship)
-                    .where(
-                        UserRelationship.relationship_pair_id == pair_id,
-                        UserRelationship.is_del.is_(False),
-                    )
-                    .order_by(UserRelationship.id)
-                    .with_for_update()
-                ).all()
-            )
+            # pair = list(
+            #     session.scalars(
+            #         select(UserRelationship)
+            #         .where(
+            #             UserRelationship.relationship_pair_id == pair_id,
+            #             UserRelationship.is_del.is_(False),
+            #         )
+            #         .order_by(UserRelationship.id)
+            #         .with_for_update()
+            #     ).all()
+            # )
+            # [修改] 解除好友与依赖好友关系的写操作共用关系组锁。
+            pair = self.lock_relationship_group(session, pair_id)
             row = next((member for member in pair if member.id == relationship_id), None)
             if row is None or user_id not in (row.subject_user_id, row.related_user_id):
                 raise self._not_found()

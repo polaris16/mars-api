@@ -77,7 +77,13 @@ class Settings(BaseSettings):
     object_storage_aliyun_sts_duration_seconds: int = Field(default=900, ge=900, le=3600)
     user_avatar_public_base_url: str | None = None
     # Mock 用于产品体验联调，正式环境默认关闭生成。
-    product_experience_provider: Literal["disabled", "mock"] = "disabled"
+    # [删除-旧] product_experience_provider: Literal["disabled", "mock"] = "disabled"
+    product_experience_provider: Literal["disabled", "mock", "aliyun_aidge"] = "disabled"
+    product_experience_aliyun_endpoint: str = "aidge.cn-beijing.aliyuncs.com"
+    product_experience_aliyun_access_key_id: str = ""
+    product_experience_aliyun_access_key_secret: SecretStr = SecretStr("")
+    product_experience_aliyun_input_url_ttl_seconds: int = Field(default=600, ge=300, le=1800)
+    product_experience_aliyun_result_host_suffixes: str = "aliyuncs.com,alicdn.com"
 
     # Only the text model is used by Stage 2. The other model groups remain examples.
     ai_text_enabled: bool = False

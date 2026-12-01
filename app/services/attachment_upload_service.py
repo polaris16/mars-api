@@ -13,13 +13,16 @@ from app.schemas.attachment_upload import (
     AttachmentUploadBatch,
 )
 from app.schemas.memory import AttachmentInput, UploadAuthorizationRequest, UploadCompleteRequest
-from app.services.memory_service import (
-    CONFIRMED_UPLOAD_STATES,
-    MAX_ATTACHMENTS_PER_SESSION,
-    MemoryService,
-    UploadItemError,
-)
+# [删除-旧] 文件状态和错误类型原由录音服务提供。
+# from app.services.memory_service import (
+#     CONFIRMED_UPLOAD_STATES,
+#     MAX_ATTACHMENTS_PER_SESSION,
+#     MemoryService,
+#     UploadItemError,
+# )
+from app.services.memory_service import MAX_ATTACHMENTS_PER_SESSION, MemoryService
 from app.services.object_storage_service import ObjectStorageService
+from app.services.upload_verification import CONFIRMED_UPLOAD_STATES, UploadItemError
 
 
 class AttachmentUploadService:

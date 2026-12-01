@@ -1,6 +1,6 @@
 """记忆会话、素材片段及 OSS 素材管理业务逻辑。"""
 
-import hmac
+# [删除-旧] import hmac
 import json
 import uuid
 from collections.abc import Callable
@@ -8,12 +8,13 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models import (
+    FamilyPrompt,
     FragmentAttachment,
     MediaAsset,
     MemoryContributor,
@@ -44,23 +45,31 @@ from app.services.memory_session_member_service import MemorySessionMemberServic
 from app.services.memory_validation_queue import schedule_material_validation
 from app.services.object_storage_service import ObjectStorageService
 from app.services.topic_service import TopicService
+from app.services.upload_verification import (
+    CONFIRMED_UPLOAD_STATES,
+    UploadItemError,
+    UploadVerification,
+    require_pending_upload,
+    validate_file_signature,
+)
 from app.services.user_relationship_service import UserRelationshipService
 
 MAX_ATTACHMENTS_PER_SESSION = 9
-CONFIRMED_UPLOAD_STATES = {"uploaded", "attached"}
+# [删除-旧] CONFIRMED_UPLOAD_STATES = {"uploaded", "attached"}
 # 录音与素材入口只读取回忆录用途，产品体验由独立入口鉴权。
 MEMORY_MEDIA_PURPOSES = ("recording", "source", "attachment")
 
 
-class UploadItemError(HTTPException):
-    """保留单文件错误详情，并为批量响应提供稳定业务码。"""
+# [删除-旧] 文件错误模型迁入上传确认模块。
+# class UploadItemError(HTTPException):
+#     """保留单文件错误详情，并为批量响应提供稳定业务码。"""
 
-    def __init__(
-        self, status_code: int, detail: str, *, code: str, retryable: bool = False
-    ) -> None:
-        super().__init__(status_code=status_code, detail=detail)
-        self.code = code
-        self.retryable = retryable
+#     def __init__(
+#         self, status_code: int, detail: str, *, code: str, retryable: bool = False
+#     ) -> None:
+#         super().__init__(status_code=status_code, detail=detail)
+#         self.code = code
+#         self.retryable = retryable
 
 
 class MemoryService:
@@ -247,35 +256,36 @@ class MemoryService:
             raise MemoryService._not_found()
         return row
 
-    @staticmethod
-    def _validate_file_signature(media_type: str, prefix: bytes) -> None:
-        """拒绝常见图片/音视频类型与实际文件头不匹配的上传内容。"""
-        is_image = (
-            prefix.startswith(b"\xff\xd8\xff")
-            or prefix.startswith(b"\x89PNG\r\n\x1a\n")
-            or prefix.startswith((b"GIF87a", b"GIF89a"))
-            or (prefix.startswith(b"RIFF") and prefix[8:12] == b"WEBP")
-            or (
-                len(prefix) >= 12
-                and prefix[4:8] == b"ftyp"
-                and prefix[8:12] in {b"heic", b"heix", b"mif1", b"avif"}
-            )
-        )
-        is_video = (len(prefix) >= 12 and prefix[4:8] == b"ftyp") or prefix.startswith(
-            b"\x1a\x45\xdf\xa3"
-        )
-        is_audio = (
-            prefix.startswith((b"ID3", b"fLaC", b"OggS"))
-            or (prefix.startswith(b"RIFF") and prefix[8:12] == b"WAVE")
-            or (len(prefix) > 1 and prefix[0] == 0xFF and prefix[1] & 0xE0 == 0xE0)
-            or prefix.startswith(b"\x1a\x45\xdf\xa3")
-            or (len(prefix) >= 12 and prefix[4:8] == b"ftyp")
-        )
-        valid = {"image": is_image, "video": is_video, "audio": is_audio}.get(media_type, False)
-        if not valid:
-            raise HTTPException(
-                status_code=422, detail="文件内容与声明的媒体类型不符或格式暂不支持"
-            )
+    # [删除-旧] 文件头校验迁入上传确认模块。
+    # @staticmethod
+    # def _validate_file_signature(media_type: str, prefix: bytes) -> None:
+    #     """拒绝常见图片/音视频类型与实际文件头不匹配的上传内容。"""
+    #     is_image = (
+    #         prefix.startswith(b"\xff\xd8\xff")
+    #         or prefix.startswith(b"\x89PNG\r\n\x1a\n")
+    #         or prefix.startswith((b"GIF87a", b"GIF89a"))
+    #         or (prefix.startswith(b"RIFF") and prefix[8:12] == b"WEBP")
+    #         or (
+    #             len(prefix) >= 12
+    #             and prefix[4:8] == b"ftyp"
+    #             and prefix[8:12] in {b"heic", b"heix", b"mif1", b"avif"}
+    #         )
+    #     )
+    #     is_video = (len(prefix) >= 12 and prefix[4:8] == b"ftyp") or prefix.startswith(
+    #         b"\x1a\x45\xdf\xa3"
+    #     )
+    #     is_audio = (
+    #         prefix.startswith((b"ID3", b"fLaC", b"OggS"))
+    #         or (prefix.startswith(b"RIFF") and prefix[8:12] == b"WAVE")
+    #         or (len(prefix) > 1 and prefix[0] == 0xFF and prefix[1] & 0xE0 == 0xE0)
+    #         or prefix.startswith(b"\x1a\x45\xdf\xa3")
+    #         or (len(prefix) >= 12 and prefix[4:8] == b"ftyp")
+    #     )
+    #     valid = {"image": is_image, "video": is_video, "audio": is_audio}.get(media_type, False)
+    #     if not valid:
+    #         raise HTTPException(
+    #             status_code=422, detail="文件内容与声明的媒体类型不符或格式暂不支持"
+    #         )
 
     @staticmethod
     def _asset_response(
@@ -388,16 +398,23 @@ class MemoryService:
             raise HTTPException(status_code=422, detail="话题不存在或未启用")
         session.rollback()
         with session.begin():
-            row = MemorySession(
-                owner_user_id=user.id,
-                topic_id=body.topic_id,
-                title=body.title,
-                visibility=body.visibility or ("private" if get_settings().memory_pipeline_enabled else None),
-                created_by=user.id,
-                updated_by=user.id,
-            )
-            session.add(row)
-            session.flush()
+            return self.insert_session(session, user.id, body)
+
+    @staticmethod
+    def insert_session(session: Session, user_id: int, body: SessionCreate) -> MemorySession:
+        """可在调用方的事务内创建故事会话。"""
+        row = MemorySession(
+            owner_user_id=user_id,
+            topic_id=body.topic_id,
+            title=body.title,
+            visibility=body.visibility or (
+                "private" if get_settings().memory_pipeline_enabled else None
+            ),
+            created_by=user_id,
+            updated_by=user_id,
+        )
+        session.add(row)
+        session.flush()
         return row
 
     def list_sessions(
@@ -693,7 +710,7 @@ class MemoryService:
         )
         if resolved.upload_status in CONFIRMED_UPLOAD_STATES:
             return {"reused": True, "asset_id": resolved.id}
-        self._require_pending_upload(resolved)
+        require_pending_upload(resolved)
         return self._signed_upload(resolved, storage)
 
     # 有效关联按 ID 选择，文件被保留多次时也能返回稳定的代表关联。
@@ -982,18 +999,19 @@ class MemoryService:
         ttl = settings.object_storage_upload_ttl_seconds if batch_file_id is None else None
         return self._signed_upload(asset, storage, ttl)
 
-    @staticmethod
-    def _require_pending_upload(asset: MediaAsset) -> None:
-        expires_at = asset.upload_expires_at
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if asset.upload_status != "pending_upload" or expires_at <= datetime.now(timezone.utc):
-            code = (
-                "authorization_expired"
-                if asset.upload_status in {"pending_upload", "expired"}
-                else "asset_unavailable"
-            )
-            raise UploadItemError(409, "上传授权已失效或素材状态不可确认", code=code)
+    # [删除-旧] 上传授权状态校验迁入上传确认模块。
+    # @staticmethod
+    # def _require_pending_upload(asset: MediaAsset) -> None:
+    #     expires_at = asset.upload_expires_at
+    #     if expires_at.tzinfo is None:
+    #         expires_at = expires_at.replace(tzinfo=timezone.utc)
+    #     if asset.upload_status != "pending_upload" or expires_at <= datetime.now(timezone.utc):
+    #         code = (
+    #             "authorization_expired"
+    #             if asset.upload_status in {"pending_upload", "expired"}
+    #             else "asset_unavailable"
+    #         )
+    #         raise UploadItemError(409, "上传授权已失效或素材状态不可确认", code=code)
 
     def _check_upload_scope(self, session: Session, user: User, key: str, *, lock: bool) -> None:
         parts = key.split("/")
@@ -1055,6 +1073,7 @@ class MemoryService:
     ) -> MediaAsset:
         user_id = user.id
         asset = self._asset(session, user_id, asset_id)
+        verification = None
         if regional_session_id is not None:
             memory, role = self._session_access(session, user_id, regional_session_id)
             self._require_contribution(session, memory, user, role)
@@ -1066,29 +1085,44 @@ class MemoryService:
                 matches = asset.purpose == "attachment"
             if not matches or not self._asset_matches_story(asset, memory, source=source_upload_id is not None):
                 raise UploadItemError(404, "Upload target mismatch", code="asset_unavailable")
-            storage = storage.for_asset(asset)
-            if upload_receipt_url is not None and not storage.matches_upload_url(asset.object_key, upload_receipt_url):
-                raise UploadItemError(422, "Upload receipt does not match authorized object", code="file_mismatch")
+            # [删除-旧] 原地定位存储并校验上传回执。
+            # storage = storage.for_asset(asset)
+            # if upload_receipt_url is not None and not storage.matches_upload_url(asset.object_key, upload_receipt_url):
+            #     raise UploadItemError(422, "Upload receipt does not match authorized object", code="file_mismatch")
+            # [修改] 在原授权上下文中核验回执，再处理附件复用。
+            verification = UploadVerification.from_asset(storage, asset, regional=True)
+            if upload_receipt_url is not None and not verification.matches_receipt(upload_receipt_url):
+                raise UploadItemError(
+                    422, "Upload receipt does not match authorized object", code="file_mismatch"
+                )
         elif asset.storage_target_code is not None:
             raise UploadItemError(404, "Use the regional upload confirmation endpoint", code="asset_unavailable")
         if attachment_upload_key is not None:
             asset = self._batch_completion_asset(session, asset, attachment_upload_key)
-        if asset.upload_status in {"uploaded", "attached"}:
+        if asset.upload_status in CONFIRMED_UPLOAD_STATES:
             return asset
-        self._require_pending_upload(asset)
+        require_pending_upload(asset)
         purpose, media_type = asset.purpose, asset.media_type
-        object_key, expected_size = asset.object_key, asset.expected_size_bytes
+        object_key = asset.object_key
         self._check_upload_scope(session, user, object_key, lock=False)
-        expected_sha256, declared_type = asset.expected_sha256, asset.content_type
+        # [删除-旧] 单独准备、读取并计算上传对象摘要。
+        # expected_sha256, declared_type = asset.expected_sha256, asset.content_type
+        # # Release the read transaction while the object is being downloaded and hashed.
+        # session.rollback()
+        # try:
+        #     if regional_session_id is not None:
+        #         storage.prepare_uploaded_object(object_key, expected_size)
+        #     size, content_type, digest, prefix = storage.inspect_and_hash(
+        #         object_key,
+        #         expected_size,
+        #         validate_utf8=media_type == "text",
+        #     )
+        verification = verification or UploadVerification.from_asset(storage, asset)
         # Release the read transaction while the object is being downloaded and hashed.
         session.rollback()
         try:
-            if regional_session_id is not None:
-                storage.prepare_uploaded_object(object_key, expected_size)
-            size, content_type, digest, prefix = storage.inspect_and_hash(
-                object_key,
-                expected_size,
-                validate_utf8=media_type == "text",
+            size, content_type, digest, prefix = verification.inspect(
+                validate_utf8=media_type == "text"
             )
         except HTTPException as exc:
             if attachment_upload_key is not None and exc.status_code == 409:
@@ -1096,13 +1130,22 @@ class MemoryService:
                     409, str(exc.detail), code="upload_not_found", retryable=True
                 ) from exc
             raise
-        actual_type = content_type.split(";")[0].strip().lower()
-        if size != expected_size or actual_type != declared_type.split(";")[0].strip().lower():
+        # [删除-旧] 独立校验大小、媒体类型、文件头和摘要。
+        # actual_type = content_type.split(";")[0].strip().lower()
+        # if size != expected_size or actual_type != declared_type.split(";")[0].strip().lower():
+        #     raise HTTPException(status_code=422, detail="已上传文件的大小或类型与声明不符")
+        # # Text is validated incrementally over the full stream by the storage adapter.
+        # if media_type != "text":
+        #     self._validate_file_signature(media_type, prefix)
+        # if expected_sha256 and not hmac.compare_digest(digest, expected_sha256.lower()):
+        #     raise HTTPException(status_code=422, detail="已上传文件 SHA-256 与声明不符")
+        # [修改] 保留原始素材和批量附件的错误详情及校验顺序。
+        if not verification.matches_object(size, content_type, normalize_type=True):
             raise HTTPException(status_code=422, detail="已上传文件的大小或类型与声明不符")
         # Text is validated incrementally over the full stream by the storage adapter.
         if media_type != "text":
-            self._validate_file_signature(media_type, prefix)
-        if expected_sha256 and not hmac.compare_digest(digest, expected_sha256.lower()):
+            validate_file_signature(media_type, prefix)
+        if not verification.matches_digest(digest):
             raise HTTPException(status_code=422, detail="已上传文件 SHA-256 与声明不符")
         try:
             with session.begin():
@@ -1111,9 +1154,9 @@ class MemoryService:
                 asset = self._asset(session, user_id, asset_id, lock=True)
                 if attachment_upload_key is not None:
                     asset = self._batch_completion_asset(session, asset, attachment_upload_key)
-                if asset.upload_status in {"uploaded", "attached"}:
+                if asset.upload_status in CONFIRMED_UPLOAD_STATES:
                     return asset
-                self._require_pending_upload(asset)
+                require_pending_upload(asset)
                 asset.size_bytes = size
                 asset.content_sha256 = digest
                 asset.duration_ms = body.duration_ms
@@ -1128,9 +1171,9 @@ class MemoryService:
                 pending = self._asset(session, user_id, asset_id, lock=True)
                 if attachment_upload_key is not None:
                     pending = self._batch_completion_asset(session, pending, attachment_upload_key)
-                if pending.upload_status in {"uploaded", "attached"}:
+                if pending.upload_status in CONFIRMED_UPLOAD_STATES:
                     return pending
-                self._require_pending_upload(pending)
+                require_pending_upload(pending)
                 existing = self._find_confirmed_upload(
                     session, user_id, purpose, media_type, digest, size, pending.storage_target_code
                 )
@@ -1261,6 +1304,20 @@ class MemoryService:
             row.last_material_at = self._latest_recorded_at(session, row.id)
             if row.topic_id is not None:
                 TopicService.record_participation(session, row.topic_id, user.id)
+            # [新增] 点题的首段录音与片段保存在同一事务。
+            if fragment.source_type == "audio":
+                session.execute(
+                    update(FamilyPrompt)
+                    .where(
+                        FamilyPrompt.memory_session_id == row.id,
+                        FamilyPrompt.first_recorded_at.is_(None),
+                        FamilyPrompt.is_del.is_(False),
+                    )
+                    .values(
+                        first_recorded_at=datetime.now(timezone.utc), updated_by=user.id,
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                )
             if after_flush is not None:
                 after_flush(fragment)
         return fragment

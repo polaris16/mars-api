@@ -13,7 +13,7 @@ from app.models import (
     ProductExperienceShare,
     ProductVersion,
     User,
-    UserRelationship,
+    # [删除-旧] UserRelationship,
 )
 from app.services.benefit_common import (
     conflict,
@@ -30,31 +30,41 @@ from app.services.product_media import image_link
 from app.services.user_relationship_service import UserRelationshipService
 
 
-def _friendship(sender, recipient, now):
-    return select(UserRelationship.relationship_pair_id).where(
-        UserRelationship.subject_user_id == sender,
-        UserRelationship.related_user_id == recipient,
-        UserRelationship.relationship_type == "contact",
-        UserRelationship.relation_code == "contact_of",
-        UserRelationship.is_del.is_(False),
-        UserRelationshipService._current_contact(now),
-    )
+# [删除-旧] 分享独立组装好友和账号有效性查询。
+# def _friendship(sender, recipient, now):
+#     return select(UserRelationship.relationship_pair_id).where(
+#         UserRelationship.subject_user_id == sender,
+#         UserRelationship.related_user_id == recipient,
+#         UserRelationship.relationship_type == "contact",
+#         UserRelationship.relation_code == "contact_of",
+#         UserRelationship.is_del.is_(False),
+#         UserRelationshipService._current_contact(now),
+#     )
 
+
+# def _available_share(now):
+#     share = ProductExperienceShare
+#     sender = aliased(User)
+#     recipient = aliased(User)
+#     return (
+#         _friendship(share.sender_user_id, share.recipient_user_id, now)
+#         .where(UserRelationship.relationship_pair_id == share.relationship_pair_id)
+#         .exists()
+#         & select(sender.id)
+#         .where(sender.id == share.sender_user_id, sender.is_del.is_(False))
+#         .exists()
+#         & select(recipient.id)
+#         .where(recipient.id == share.recipient_user_id, recipient.is_del.is_(False))
+#         .exists()
+#     )
 
 def _available_share(now):
-    share = ProductExperienceShare
-    sender = aliased(User)
-    recipient = aliased(User)
-    return (
-        _friendship(share.sender_user_id, share.recipient_user_id, now)
-        .where(UserRelationship.relationship_pair_id == share.relationship_pair_id)
-        .exists()
-        & select(sender.id)
-        .where(sender.id == share.sender_user_id, sender.is_del.is_(False))
-        .exists()
-        & select(recipient.id)
-        .where(recipient.id == share.recipient_user_id, recipient.is_del.is_(False))
-        .exists()
+    # [修改] 检查分享绑定的好友组，双方账号有效性由关系 Service 判断。
+    return UserRelationshipService.active_contact_exists(
+        ProductExperienceShare.sender_user_id,
+        ProductExperienceShare.recipient_user_id,
+        now,
+        pair_id=ProductExperienceShare.relationship_pair_id,
     )
 
 
@@ -188,25 +198,38 @@ class ProductResultService:
             if previous is not None:
                 if (previous.result_id, previous.recipient_user_id) != (result_id, recipient_id):
                     raise conflict("idempotency_conflict", "该幂等键已用于其他分享")
-                pair = ctx.db.scalar(
-                    _friendship(ctx.actor_id, recipient_id, now_utc())
-                    .where(UserRelationship.relationship_pair_id == previous.relationship_pair_id)
-                    .limit(1)
+                # [删除-旧] 按原好友组查询重试结果。
+                # pair = ctx.db.scalar(
+                #     _friendship(ctx.actor_id, recipient_id, now_utc())
+                #     .where(UserRelationship.relationship_pair_id == previous.relationship_pair_id)
+                #     .limit(1)
+                # )
+                # recipient = ctx.db.get(User, recipient_id)
+                # return self._share_view(
+                #     previous, pair is not None and recipient is not None and not recipient.is_del
+                # ), False
+
+                active = UserRelationshipService.active_contact_exists(
+                    ctx.actor_id, recipient_id, now_utc(), pair_id=previous.relationship_pair_id
                 )
-                recipient = ctx.db.get(User, recipient_id)
-                return self._share_view(
-                    previous, pair is not None and recipient is not None and not recipient.is_del
-                ), False
+                return self._share_view(previous, bool(ctx.db.scalar(select(active)))), False
             self._owned_result(ctx, result_id, lock=True)
-            active_row(ctx.db, User, recipient_id)
-            # 绑定本次好友组，重新加好友后不会恢复以前的分享授权。
-            pair = ctx.db.scalar(
-                _friendship(ctx.actor_id, recipient_id, now_utc())
-                .order_by(UserRelationship.id.desc())
-                .limit(1)
-            )
-            if pair is None:
+            # [删除-旧] 绑定本次好友组，重新加好友后不会恢复以前的分享授权。
+            # active_row(ctx.db, User, recipient_id)
+            # # 绑定本次好友组，重新加好友后不会恢复以前的分享授权。
+            # pair = ctx.db.scalar(
+            #     _friendship(ctx.actor_id, recipient_id, now_utc())
+            #     .order_by(UserRelationship.id.desc())
+            #     .limit(1)
+            # )
+            # if pair is None:
+            #     raise missing()
+
+            # [修改] 锁定并复核好友组，避免解除好友与创建分享交错。
+            relation = UserRelationshipService.lock_active_contact(ctx.db, ctx.actor_id, recipient_id)
+            if relation is None:
                 raise missing()
+            pair = relation.relationship_pair_id
             existing = ctx.db.scalar(
                 select(ProductExperienceShare.id).where(
                     ProductExperienceShare.result_id == result_id,

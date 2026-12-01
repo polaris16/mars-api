@@ -23,6 +23,7 @@ from app.models import (
     ProductVersion,
     User,
 )
+from app.services import aliyun_try_on
 from app.services.benefit_common import (
     BenefitError,
     BenefitKeys,
@@ -48,9 +49,20 @@ from app.services.product_media import (
 )
 
 
+def available_provider() -> str | None:
+    """检查当前部署是否能够接收新的产品体验任务。"""
+    settings = get_settings()
+    provider = settings.product_experience_provider
+    if provider == "disabled" or (
+        provider == aliyun_try_on.PROVIDER and not aliyun_try_on.is_configured(settings)
+    ):
+        return None
+    return provider
+
+
 def require_provider() -> str:
-    provider = get_settings().product_experience_provider
-    if provider == "disabled":
+    provider = available_provider()
+    if provider is None:
         raise BenefitError(503, "product_provider_unavailable", "产品体验生成服务尚未启用")
     return provider
 
@@ -275,6 +287,8 @@ class ProductExperienceService:
                     extra={"preview_remaining": 0},
                 )
             provider = require_provider()
+            if provider == aliyun_try_on.PROVIDER and body.mode != "try_on":
+                raise conflict("product_mode_unavailable", "阿里云试穿当前只支持服装试穿")
             photo = owned_image(ctx, body.photo_id, PERSON_IMAGE, lock=True)
             if photo.upload_status not in CONFIRMED:
                 raise conflict("photo_not_ready", "请先确认人物照片上传")
@@ -302,10 +316,12 @@ class ProductExperienceService:
                 product_version_id=version.id,
                 mode=body.mode,
                 provider_code=provider,
-                model_code="mock-v1",
+                # [删除-旧] model_code="mock-v1",
+                model_code=aliyun_try_on.MODEL if provider == aliyun_try_on.PROVIDER else "mock-v1",
                 idempotency_key=idem,
                 request_fingerprint=digest,
-                max_attempts=2,
+                # [修改] 同步付费调用结果不明时，由用户发起新的预览。
+                max_attempts=1 if provider == aliyun_try_on.PROVIDER else 2,
                 next_attempt_at=now,
                 generation_options={
                     "reference_asset_ids": references,

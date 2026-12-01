@@ -1,6 +1,6 @@
 """[新增] 头像上传、验证、原子替换与短时读取。"""
 
-import hmac
+# [删除-旧] import hmac
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from uuid import UUID, uuid4
@@ -12,9 +12,16 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models import MediaAsset, User
 from app.schemas.user_avatar import MAX_AVATAR_BYTES, AvatarComplete, AvatarUpload
-from app.services.memory_service import CONFIRMED_UPLOAD_STATES, MemoryService, UploadItemError
+# [删除-旧] from app.services.memory_service import CONFIRMED_UPLOAD_STATES, MemoryService, UploadItemError
+from app.services.memory_service import MemoryService
 from app.services.object_storage_service import ObjectStorageService
 from app.services.product_media import decode_image
+from app.services.upload_verification import (
+    CONFIRMED_UPLOAD_STATES,
+    UploadItemError,
+    UploadVerification,
+    require_pending_upload,
+)
 
 AVATAR = "user_avatar"
 
@@ -78,7 +85,7 @@ class UserAvatarService:
                         "asset_id": asset.id,
                         "client_file_id": body.client_file_id,
                     }
-                MemoryService._require_pending_upload(asset)
+                require_pending_upload(asset)
                 target = storage.for_asset(asset)
                 if not storage.configured_targets()[target.target_code].get("enabled", True):
                     raise UploadItemError(
@@ -149,28 +156,40 @@ class UserAvatarService:
             asset = self._asset(db, user_id, body)
             if asset.upload_status in CONFIRMED_UPLOAD_STATES:
                 return self._result(user, asset)
-            MemoryService._require_pending_upload(asset)
-            target = storage.for_asset(asset)
-            key, expected_size = asset.object_key, asset.expected_size_bytes
-            expected_sha, content_type = asset.expected_sha256, asset.content_type
-            if body.upload_url and not target.matches_upload_url(key, body.upload_url):
+            require_pending_upload(asset)
+        # [删除-旧] 头像单独准备存储对象并校验摘要。
+        #     target = storage.for_asset(asset)
+        #     key, expected_size = asset.object_key, asset.expected_size_bytes
+        #     expected_sha, content_type = asset.expected_sha256, asset.content_type
+        #     if body.upload_url and not target.matches_upload_url(key, body.upload_url):
+        #         raise HTTPException(422, "上传回执与授权头像不符")
+        # # 存储 I/O 和解码不持有账号锁。
+        # target.prepare_uploaded_object(key, expected_size)
+        # data = target.read_object(key, MAX_AVATAR_BYTES, 30)
+        # digest = sha256(data).hexdigest()
+        # if len(data) != expected_size or (
+        #     expected_sha and not hmac.compare_digest(expected_sha, digest)
+        # ):
+        #     raise HTTPException(422, "上传照片的大小或摘要与声明不符")
+        # with decode_image(data, content_type) as image:
+        #     width, height = image.size
+            # [修改] 复用对象定位和回执校验，头像仍解码验证实际图片。
+            verification = UploadVerification.from_asset(storage, asset, regional=True)
+            if body.upload_url and not verification.matches_receipt(body.upload_url):
                 raise HTTPException(422, "上传回执与授权头像不符")
         # 存储 I/O 和解码不持有账号锁。
-        target.prepare_uploaded_object(key, expected_size)
-        data = target.read_object(key, MAX_AVATAR_BYTES, 30)
+        data = verification.read(MAX_AVATAR_BYTES, 30)
         digest = sha256(data).hexdigest()
-        if len(data) != expected_size or (
-            expected_sha and not hmac.compare_digest(expected_sha, digest)
-        ):
+        if len(data) != verification.expected_size or not verification.matches_digest(digest):
             raise HTTPException(422, "上传照片的大小或摘要与声明不符")
-        with decode_image(data, content_type) as image:
+        with decode_image(data, verification.content_type) as image:
             width, height = image.size
         with db.begin():
             user = _actor(db, user_id)
             asset = self._asset(db, user_id, body, lock=True)
             if asset.upload_status in CONFIRMED_UPLOAD_STATES:
                 return self._result(user, asset)
-            MemoryService._require_pending_upload(asset)
+            require_pending_upload(asset)
             now = datetime.now(timezone.utc)
             asset.size_bytes, asset.content_sha256, asset.uploaded_at = len(data), digest, now
             asset.width_px, asset.height_px = width, height

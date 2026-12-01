@@ -64,19 +64,34 @@ def test_youth_upgrade_adds_documented_tables_without_changing_business_rows():
     assert "ADD CONSTRAINT ck_t_media_asset_partner_image" in sql
     assert "(action IN ('complete', 'check_in')) = (used_delta = 1)" in sql
     assert "(action <> 'finish_partner_service' OR reserved_delta = 0)" in sql
-    for table_name, columns in {
-        "t_benefit_staff": ("role",),
-        "t_media_asset": ("purpose",),
-        "t_benefit_order_event": ("action",),
-        "t_benefit_service_version": (
-            "online_duration_minutes",
-            "offline_duration_minutes",
-            "appointment_handler",
+    # [删除-旧] 按当前 ORM 注释逐项核对，后续迁移更新注释时会误报历史版本失败。
+    # for table_name, columns in {
+    #     "t_benefit_staff": ("role",),
+    #     "t_media_asset": ("purpose",),
+    #     "t_benefit_order_event": ("action",),
+    #     "t_benefit_service_version": (
+    #         "online_duration_minutes",
+    #         "offline_duration_minutes",
+    #         "appointment_handler",
+    #     ),
+    # }.items():
+    #     table = Base.metadata.tables[table_name]
+    #     for name in columns:
+    #         assert f"COMMENT ON COLUMN {table_name}.{name} IS '{table.c[name].comment}'" in sql
+    # [新增] 固定此版本改动的字段注释，按历史迁移输出断言。
+    for column, comment in {
+        "t_benefit_staff.role": (
+            "岗位：admin 管理，ops 运营，dispatcher 派单，provider 履约，identity_reviewer 证件审核"
         ),
+        "t_media_asset.purpose": "用途：录音、片段来源、附件、产品体验图片、伙伴展示照或身份证照片",
+        "t_benefit_order_event.action": (
+            "服务单动作，包括到场核销 check_in 和青年伙伴服务完成 finish_partner_service"
+        ),
+        "t_benefit_service_version.online_duration_minutes": "单次线上服务分钟数",
+        "t_benefit_service_version.offline_duration_minutes": "单次线下服务分钟数",
+        "t_benefit_service_version.appointment_handler": "预约履约能力编码，如 youth_partner",
     }.items():
-        table = Base.metadata.tables[table_name]
-        for name in columns:
-            assert f"COMMENT ON COLUMN {table_name}.{name} IS '{table.c[name].comment}'" in sql
+        assert f"COMMENT ON COLUMN {column} IS '{comment}';" in sql
 
 
 def test_youth_downgrade_guards_business_data_and_drops_dependents_first():

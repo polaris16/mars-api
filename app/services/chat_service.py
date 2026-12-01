@@ -13,7 +13,7 @@ from app.models import (
     ChatConversationMember,
     ChatMessage,
     User,
-    UserRelationship,
+    # [删除-旧] UserRelationship,
     YouthPartnerProfile,
 )
 from app.schemas.chat import TextMessageInput
@@ -34,53 +34,68 @@ def missing():
     return BenefitError(404, "chat_resource_not_found", "会话或相关资源不存在")
 
 
-def _contact_groups(actor_id, peer_id, now):
-    relation = UserRelationship
-    return select(relation.relationship_pair_id).where(
-        relation.subject_user_id == actor_id,
-        relation.related_user_id == peer_id,
-        relation.relationship_type == "contact",
-        relation.relation_code == "contact_of",
-        relation.is_del.is_(False),
-        UserRelationshipService._current_contact(now),
-    )
+# [删除-旧] 好友查询与关系组锁迁入关系 Service。
+# def _contact_groups(actor_id, peer_id, now):
+#     relation = UserRelationship
+#     return select(relation.relationship_pair_id).where(
+#         relation.subject_user_id == actor_id,
+#         relation.related_user_id == peer_id,
+#         relation.relationship_type == "contact",
+#         relation.relation_code == "contact_of",
+#         relation.is_del.is_(False),
+#         UserRelationshipService._current_contact(now),
+#     )
 
 
-def _lock_contact_group(db, pair_id):
-    # 好友解除也按关系行 ID 排序上锁。锁后用新查询读取两侧的当前状态。
-    relation = UserRelationship
-    db.scalars(
-        select(relation.id)
-        .where(relation.relationship_pair_id == pair_id, relation.is_del.is_(False))
-        .order_by(relation.id)
-        .with_for_update()
-    ).all()
+# def _lock_contact_group(db, pair_id):
+#     # 好友解除也按关系行 ID 排序上锁。锁后用新查询读取两侧的当前状态。
+#     relation = UserRelationship
+#     db.scalars(
+#         select(relation.id)
+#         .where(relation.relationship_pair_id == pair_id, relation.is_del.is_(False))
+#         .order_by(relation.id)
+#         .with_for_update()
+#     ).all()
 
+
+# def _can_send(db, actor_id, peer_id, pair_id):
+#     active_peer = select(User.id).where(User.id == peer_id, User.is_del.is_(False)).exists()
+#     active_pair = (
+#         _contact_groups(actor_id, peer_id, now_utc())
+#         .where(UserRelationship.relationship_pair_id == pair_id)
+#         .exists()
+#     )
+#     return bool(db.scalar(select(active_peer & active_pair)))
 
 def _can_send(db, actor_id, peer_id, pair_id):
-    active_peer = select(User.id).where(User.id == peer_id, User.is_del.is_(False)).exists()
-    active_pair = (
-        _contact_groups(actor_id, peer_id, now_utc())
-        .where(UserRelationship.relationship_pair_id == pair_id)
-        .exists()
+    # [修改] 仍按该会话绑定的关系组判断是否可发送新消息。
+    active = UserRelationshipService.active_contact_exists(
+        actor_id, peer_id, now_utc(), pair_id=pair_id
     )
-    return bool(db.scalar(select(active_peer & active_pair)))
+    return bool(db.scalar(select(active)))
 
 
 def open_friend_conversation(ctx, peer_id):
     if peer_id == ctx.actor_id:
         raise missing()
     with ctx.db.begin():
-        pair_id = ctx.db.scalar(
-            _contact_groups(ctx.actor_id, peer_id, now_utc())
-            .order_by(UserRelationship.id.desc())
-            .limit(1)
-        )
-        if pair_id is None:
+        # [删除-旧] 按聊天模块的私有查询与锁创建会话。
+        # pair_id = ctx.db.scalar(
+        #     _contact_groups(ctx.actor_id, peer_id, now_utc())
+        #     .order_by(UserRelationship.id.desc())
+        #     .limit(1)
+        # )
+        # if pair_id is None:
+        #     raise missing()
+        # _lock_contact_group(ctx.db, pair_id)
+        # if not _can_send(ctx.db, ctx.actor_id, peer_id, pair_id):
+        #     raise missing()
+
+        # [修改] 选定关系组并在锁内复核后，再查询或创建会话。
+        relation = UserRelationshipService.lock_active_contact(ctx.db, ctx.actor_id, peer_id)
+        if relation is None:
             raise missing()
-        _lock_contact_group(ctx.db, pair_id)
-        if not _can_send(ctx.db, ctx.actor_id, peer_id, pair_id):
-            raise missing()
+        pair_id = relation.relationship_pair_id
         row = ctx.db.scalar(
             select(ChatConversation).where(
                 ChatConversation.relationship_pair_id == pair_id,
@@ -183,7 +198,8 @@ def send_message(ctx, conversation_id, body):
     with ctx.db.begin():
         original, _ = _conversation(ctx, conversation_id)
         # 和好友解除使用相同的锁顺序，消息序号仅在会话锁内分配。
-        _lock_contact_group(ctx.db, original.relationship_pair_id)
+        # [删除-旧] _lock_contact_group(ctx.db, original.relationship_pair_id)
+        UserRelationshipService.lock_relationship_group(ctx.db, original.relationship_pair_id)
         row, peer_id = _conversation(ctx, conversation_id, lock=True)
         authorized = _can_send(ctx.db, ctx.actor_id, peer_id, row.relationship_pair_id)
         previous = ctx.db.scalar(
@@ -334,13 +350,19 @@ def list_conversations(ctx, cursor, limit):
     other, peer = aliased(own), aliased(User)
     now = now_utc()
     with ctx.db.begin():
-        active_pair = (
-            _contact_groups(ctx.actor_id, other.user_id, now)
-            .where(
-                UserRelationship.relationship_pair_id == conversation.relationship_pair_id,
-            )
-            .correlate(conversation, other)
-            .exists()
+        # [删除-旧] 单独组装聊天列表的好友子查询。
+        # active_pair = (
+        #     _contact_groups(ctx.actor_id, other.user_id, now)
+        #     .where(
+        #         UserRelationship.relationship_pair_id == conversation.relationship_pair_id,
+        #     )
+        #     .correlate(conversation, other)
+        #     .exists()
+        # )
+
+        # [修改] 列表和发消息使用相同的好友生效规则。
+        active_pair = UserRelationshipService.active_contact_exists(
+            ctx.actor_id, other.user_id, now, pair_id=conversation.relationship_pair_id
         )
         unread_count = (
             _unread_query(

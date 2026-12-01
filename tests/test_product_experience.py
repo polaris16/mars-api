@@ -3,18 +3,29 @@
 from contextlib import contextmanager
 from datetime import timedelta
 from io import BytesIO
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from PIL import Image
+from pydantic import SecretStr
 from sqlalchemy import JSON, Integer, select, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 from app.core.config import get_settings
 from app.db.database import get_db
 from app.main import app
-from app.models import Base, BenefitBalance, BenefitOrderEvent, MediaAsset, ProductExperienceRound
-from app.services import product_experience_worker
+from app.models import (
+    Base,
+    BenefitBalance,
+    BenefitOrderEvent,
+    MediaAsset,
+    ProductExperiencePreview,
+    ProductExperienceRound,
+)
+from app.services import aliyun_try_on, product_experience_worker
 from app.services.benefit_common import BenefitError
 from app.services.benefit_common import now_utc
 from app.services.object_storage_service import ObjectStorageService
@@ -79,7 +90,7 @@ def _png(color, size):
     return buffer.getvalue()
 
 
-def _catalog(client, admin):
+def _catalog(client, admin, *, reference_size=(80, 90)):
     category = send(
         client,
         "POST",
@@ -97,7 +108,7 @@ def _catalog(client, admin):
         admin,
         f"{OPS}/product-images/upload-authorizations",
         f"{OPS}/product-images",
-        _png("red", (80, 90)),
+        _png("red", reference_size),
     )
     versions = f"{OPS}/products/{product}/versions"
     draft = {
@@ -120,7 +131,7 @@ def _catalog(client, admin):
     return product, version, draft, versions
 
 
-def _round_setup(benefits):
+def _round_setup(benefits, *, reference_size=(80, 90)):
     client, admin, owner, friend, enterprise, batch, _, _ = configure(benefits, 1, online=True)
     path = f"/api/enterprises/{enterprise}/benefit-purchases/{batch}/issues"
     issued = send(
@@ -154,7 +165,7 @@ def _round_setup(benefits):
         _png("green", (720, 960)),
         round_id=row["round_id"],
     )
-    product, version, draft, versions = _catalog(client, admin)
+    product, version, draft, versions = _catalog(client, admin, reference_size=reference_size)
     return (
         client,
         admin,
@@ -176,6 +187,121 @@ def _run_worker():
         assert product_experience_worker.run_next_preview(
             db, ObjectStorageService("http://testserver")
         )
+
+
+def test_aliyun_try_on_worker_sends_signed_urls_and_persists_one_generation(product_setup, monkeypatch):
+    """[新增] 使用真实签名逻辑与模拟 SDK 验证提交、成图、失败和权益计数。"""
+    client, _, owner, _, row, balance, photo, product, version, *_ = _round_setup(
+        product_setup, reference_size=(320, 360)
+    )
+    route = f"{EXPERIENCES}/rounds/{row['round_id']}"
+    payload = {
+        "photo_id": photo,
+        "product_id": product,
+        "product_version_id": version,
+        "mode": "try_on",
+    }
+    settings = get_settings()
+    mock_storage = ObjectStorageService("http://testserver", settings=settings.model_copy())
+    result_url = "https://example.oss-cn-beijing.aliyuncs.com/result.png?signature=demo"
+    preset = _png("purple", (768, 1024))
+    calls = []
+
+    class Client:
+        def __init__(self, config):
+            assert config.endpoint == "aidge.cn-beijing.aliyuncs.com"
+            assert config.access_key_id == "aidge-test"
+            assert config.retry_options.retryable is False
+
+        def ai_try_on(self, request):
+            calls.append(request.to_map())
+            return SimpleNamespace(
+                body=SimpleNamespace(
+                    success=len(calls) == 1,
+                    data=SimpleNamespace(image_url=result_url),
+                    request_id="provider-request-123",
+                )
+            )
+
+    class Opener:
+        def open(self, request, *, timeout):
+            assert request.full_url == result_url and timeout == 30
+            return BytesIO(preset)
+
+    monkeypatch.setattr(aliyun_try_on, "Client", Client)
+    monkeypatch.setattr(aliyun_try_on, "build_opener", lambda *args: Opener())
+    with monkeypatch.context() as cloud:
+        cloud.setattr(settings, "product_experience_provider", "aliyun_aidge")
+        send(client, "POST", f"{route}/previews", owner, payload, expected=503, key=uuid4())
+        for field, value in {
+            "object_storage_mode": "s3",
+            "object_storage_bucket": "mars",
+            "object_storage_endpoint_url": "https://oss.example.com",
+            "object_storage_access_key_id": "storage-test",
+            "object_storage_secret_access_key": SecretStr("storage-only"),
+            "product_experience_aliyun_access_key_id": "aidge-test",
+            "product_experience_aliyun_access_key_secret": SecretStr("aidge-only"),
+        }.items():
+            cloud.setattr(settings, field, value)
+        actual_signer = ObjectStorageService("http://testserver")
+        cloud.setattr(mock_storage, "for_asset", actual_signer.for_asset)
+        send(
+            client, "POST", f"{route}/previews", owner,
+            {**payload, "mode": "scene_composite"}, expected=409, key=uuid4(),
+        )
+        key = uuid4()
+        first = send(client, "POST", f"{route}/previews", owner, payload, expected=202, key=key)
+        assert send(client, "POST", f"{route}/previews", owner, payload, key=key) == first
+        second = send(client, "POST", f"{route}/previews", owner, payload, expected=202, key=uuid4())
+        with _database() as db:
+            assert product_experience_worker.run_next_preview(db, mock_storage)
+            assert product_experience_worker.run_next_preview(db, mock_storage)
+            assert not product_experience_worker.run_next_preview(db, mock_storage)
+
+    assert len(calls) == 2
+    for request in calls:
+        assert set(request) == {"ModelImageUrl", "ClothImageUrl", "Resolution"}
+        assert request["Resolution"] == "1K"
+        assert request["ModelImageUrl"] != request["ClothImageUrl"]
+        for field in ("ModelImageUrl", "ClothImageUrl"):
+            parts = urlsplit(request[field])
+            assert parts.scheme == "https" and parts.hostname == "oss.example.com"
+            assert "X-Amz-Signature=" in parts.query
+    ready = send(client, "GET", f"{route}/previews/{first['preview_id']}", owner)
+    assert (ready["status"], ready["width_px"], ready["height_px"]) == ("succeeded", 540, 720)
+    failed = send(client, "GET", f"{route}/previews/{second['preview_id']}", owner)
+    assert (failed["status"], failed["preview_remaining"]) == ("failed", 19)
+    with _database() as db:
+        job = db.get(ProductExperiencePreview, first["preview_id"])
+        assert job.model_code == aliyun_try_on.MODEL and job.provider_job_id == "provider-request-123"
+        output = db.get(MediaAsset, job.output_asset_id)
+        assert (output.width_px, output.height_px) == (768, 1024)
+        assert db.get(BenefitBalance, balance).used_count == 0
+    send(
+        client, "POST", f"{route}/confirm", owner, {"preview_id": first["preview_id"]},
+        expected=201, key=uuid4(),
+    )
+    with _database() as db:
+        assert db.get(BenefitBalance, balance).used_count == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.oss-cn-beijing.aliyuncs.com/result.png",
+        "https://aliyuncs.com.example.test/result.png",
+        "https://127.0.0.1/result.png",
+    ],
+)
+def test_aliyun_try_on_rejects_unapproved_result_urls(monkeypatch, url):
+    """[新增] 供应商结果只接受配置范围内的 HTTPS 地址。"""
+    def unexpected_request(*_args):
+        pytest.fail("unexpected outbound request")
+
+    monkeypatch.setattr(aliyun_try_on, "build_opener", unexpected_request)
+    with pytest.raises(HTTPException) as error:
+        aliyun_try_on._download_result(url, "aliyuncs.com")
+    assert error.value.status_code == 502
 
 
 def test_online_purchase_preview_confirm_and_share_product_experience(product_setup):
@@ -294,6 +420,9 @@ def test_online_purchase_preview_confirm_and_share_product_experience(product_se
     assert send(client, "GET", f"{EXPERIENCES}/shares?direction=incoming", friend)["total"] == 0
     confirm_relationship(client, owner, friend, user_id=3, kind="contact", code="contact_of")
     send(client, "GET", direct, friend, expected=404)
+    # [新增] 同一幂等键仍回放旧分享，恢复好友关系后旧记录仍不可用。
+    replayed = send(client, "POST", f"{result}/shares", owner, target, key=share_key)
+    assert replayed["share_id"] == sent["share_id"] and replayed["status"] == "unavailable"
     again = send(client, "POST", f"{result}/shares", owner, target, expected=201, key=uuid4())
     new_share = f"{EXPERIENCES}/shares/{again['share_id']}"
     assert client.delete(new_share, headers=owner).status_code == 204

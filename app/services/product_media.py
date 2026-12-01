@@ -21,11 +21,17 @@ from app.services.benefit_common import (
     stamp,
     utc,
 )
+from app.services.upload_verification import (
+    CONFIRMED_UPLOAD_STATES,
+    UploadVerification,
+    upload_is_pending,
+)
 
 PRODUCT_IMAGE = "product_reference"
 PERSON_IMAGE = "experience_source"
 GENERATED_IMAGE = "experience_generated"
-CONFIRMED = ("uploaded", "attached")
+# [删除-旧] CONFIRMED = ("uploaded", "attached")
+CONFIRMED = CONFIRMED_UPLOAD_STATES
 RUNNING = ("queued", "processing")
 OUTPUT_TYPE = "image/jpeg"
 MAX_IMAGE_PIXELS = 24_000_000
@@ -159,7 +165,8 @@ def _completion(ctx, row, storage, sequence_key):
                 sequence_key: canonical.id,
                 **(image_link(canonical, storage) if storage else {}),
             }
-    if row.upload_status != "pending_upload" or utc(row.upload_expires_at) <= now_utc():
+    # [删除-旧] if row.upload_status != "pending_upload" or utc(row.upload_expires_at) <= now_utc():
+    if not upload_is_pending(row, now_utc()):
         raise conflict("upload_expired", "上传授权已过期或该图片已停止确认")
     return None
 
@@ -171,20 +178,31 @@ def complete_upload(ctx, asset_id: int, purpose: str, storage, *, include_link=T
         previous = _completion(ctx, row, storage if include_link else None, sequence_key)
         if previous is not None:
             return previous
-        key, content_type = row.object_key, row.content_type
-        expected_size, expected_digest = row.expected_size_bytes, row.expected_sha256
+    # [删除-旧] 单独检查图片存储属性与摘要。
+    #     key, content_type = row.object_key, row.content_type
+    #     expected_size, expected_digest = row.expected_size_bytes, row.expected_sha256
+    # # 对象通过不可覆盖的签名上传，网络和图片解码在事务外执行。
+    # size, mime, digest, _ = storage.inspect_and_hash(key, expected_size)
+    # if (
+    #     size != expected_size
+    #     or mime != content_type
+    #     or (expected_digest and digest != expected_digest)
+    # ):
+    #     raise BenefitError(422, "image_upload_mismatch", "上传文件与授权的类型、大小或摘要不符")
+    # data = storage.read_object(key, expected_size, 30)
+    # if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+    #     raise conflict("image_content_changed", "图片在确认期间变化，请重新上传")
+    # width, height = decode_image(data, content_type).size
+        # [修改] 产品和伙伴图片沿用严格 MIME 比较和二次读取校验。
+        verification = UploadVerification.from_asset(storage, row)
     # 对象通过不可覆盖的签名上传，网络和图片解码在事务外执行。
-    size, mime, digest, _ = storage.inspect_and_hash(key, expected_size)
-    if (
-        size != expected_size
-        or mime != content_type
-        or (expected_digest and digest != expected_digest)
-    ):
+    size, mime, digest, _ = verification.inspect()
+    if not verification.matches_object(size, mime) or not verification.matches_digest(digest):
         raise BenefitError(422, "image_upload_mismatch", "上传文件与授权的类型、大小或摘要不符")
-    data = storage.read_object(key, expected_size, 30)
+    data = verification.read(verification.expected_size, 30)
     if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
         raise conflict("image_content_changed", "图片在确认期间变化，请重新上传")
-    width, height = decode_image(data, content_type).size
+    width, height = decode_image(data, verification.content_type).size
     with ctx.db.begin():
         # 同账号的内容复用串行检查，保留可重试的原授权记录。
         active_row(ctx.db, User, ctx.actor_id, lock=True)

@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from sqlalchemy import func, select
 
-from app.core.config import get_settings
+# [删除-旧] from app.core.config import get_settings
 from app.models import (
     BenefitBatchContact,
     BenefitGrant,
@@ -44,6 +44,7 @@ from app.services.benefit_common import (
     stamp,
     utc,
 )
+from app.services.product_experience import available_provider
 
 ENTERPRISE_FIELDS = "id code display_name icon_url status"
 MEMBER_FIELDS = "id enterprise_id user_id role status work_display_name work_title work_phone"
@@ -602,7 +603,8 @@ class BenefitCatalogService:
                 and version.fulfillment_mode != "appointment"
                 and not (
                     version.online_handler == "product_experience"
-                    and get_settings().product_experience_provider != "disabled"
+                    # [删除-旧] and get_settings().product_experience_provider != "disabled"
+                    and available_provider() is not None
                 )
             ):
                 raise conflict(
