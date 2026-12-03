@@ -26,6 +26,7 @@ from app.schemas.family_prompt import (
 )
 from app.schemas.list_sort import IdSort
 from app.schemas.memory import DeleteResponse, PG_BIGINT_MAX
+from app.schemas.memory_interview import FamilyInterviewOptions
 from app.schemas.regional_upload import RegionalSourceResponse
 from app.services import family_prompt_service as service
 # [删除-旧] from app.services.memory_service import UploadItemError
@@ -135,9 +136,13 @@ def start_recording(prompt_id: Id, user: CurrentUser, db: Db, response: Response
 
 
 # [新增] 完成任务和分享只读录音，与故事成员授权独立。
-@router.post(P + "/{prompt_id}/complete", response_model=PromptCompletedView)
-def complete_story(prompt_id: Id, user: CurrentUser, db: Db):
-    return service.complete_story(db, actor(user), prompt_id)
+# [删除-旧] @router.post(P + "/{prompt_id}/complete", response_model=PromptCompletedView)
+# [删除-旧] def complete_story(prompt_id: Id, user: CurrentUser, db: Db):
+# [删除-旧]     return service.complete_story(db, actor(user), prompt_id)
+@router.post(P + "/{prompt_id}/complete", response_model=PromptCompletedView,
+             response_model_exclude_unset=True)
+def complete_story(prompt_id: Id, user: CurrentUser, db: Db, body: FamilyInterviewOptions | None = None):
+    return service.complete_story(db, actor(user), prompt_id, body)
 
 
 @router.get(P + "/{prompt_id}/story", response_model=PromptStoryView)
@@ -146,7 +151,9 @@ def read_shared_story(prompt_id: Id, user: CurrentUser, db: Db, storage: Storage
     return service.read_shared_story(db, actor(user), prompt_id, storage)
 
 
-@router.delete(P + "/{prompt_id}/story-share", response_model=PromptCompletedView)
+# [删除-旧] @router.delete(P + "/{prompt_id}/story-share", response_model=PromptCompletedView)
+@router.delete(P + "/{prompt_id}/story-share", response_model=PromptCompletedView,
+               response_model_exclude_unset=True)
 def revoke_story_share(prompt_id: Id, user: CurrentUser, db: Db):
     return service.revoke_story_share(db, actor(user), prompt_id)
 

@@ -16,6 +16,7 @@ from app.api.endpoints.memory_extraction import router as memory_extraction_rout
 from app.api.endpoints.memory_processing import router as memory_processing_router
 from app.api.endpoints.memory_review import router as memory_review_router
 from app.api.endpoints.memory_graph import router as memory_graph_router
+from app.api.endpoints.memory_interviews import router as memory_interview_router
 from app.api.endpoints.memory_contributors import router as memory_contributors_router
 from app.api.endpoints.memory_session_members import router as memory_session_members_router
 from app.api.endpoints.product_experience import router as product_experience_router
@@ -40,6 +41,7 @@ api_router.include_router(memory_extraction_router)
 api_router.include_router(memory_processing_router)
 api_router.include_router(memory_review_router)  # 注册回忆录级核对与复验。
 api_router.include_router(memory_graph_router)
+api_router.include_router(memory_interview_router)
 api_router.include_router(memory_session_members_router)
 api_router.include_router(memory_contributors_router)
 api_router.include_router(product_experience_router)  # 产品目录、体验和好友分享。

@@ -13,6 +13,26 @@ from sqlalchemy import Column, Integer, MetaData, Table, create_engine, inspect
 from app.models import Base
 
 
+def test_memory_interview_revision_generates_postgresql_sql():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261201_02:20261203_01", sql=True)
+    sql = output.getvalue()
+    for name in ("t_memory_interview_question", "t_memory_interview_reference"):
+        assert f"CREATE TABLE {name}" in sql
+        for column in Base.metadata.tables[name].columns:
+            assert column.comment and f"COMMENT ON COLUMN {name}.{column.name}" in sql
+    assert "CREATE UNIQUE INDEX uq_interview_question_open" in sql
+    output.truncate(0)
+    output.seek(0)
+    command.downgrade(config, "20261203_01:20261201_02", sql=True)
+    sql = output.getvalue()
+    assert sql.index("DROP TABLE t_memory_interview_reference") < sql.index(
+        "DROP TABLE t_memory_interview_question"
+    ) < sql.index("DELETE FROM t_ai_processing_job")
+
+
 def test_autogenerate_upgrade_downgrade_and_offline_sql(tmp_path, monkeypatch):
     project_root = Path(__file__).resolve().parents[1]
     script_directory = tmp_path / "migrations"

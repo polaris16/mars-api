@@ -104,6 +104,9 @@ class PromptCompletedView(BaseModel):
     recording_status: Literal["completed"]
     completed_at: datetime
     story_share_revoked_at: datetime | None
+    # [新增] 老版本完成响应省略这些字段。
+    interview_job_id: int | None = None
+    interview_error_code: str | None = None
 
 
 class SharedRecordingView(BaseModel):

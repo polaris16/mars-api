@@ -87,6 +87,7 @@ class Settings(BaseSettings):
 
     # Only the text model is used by Stage 2. The other model groups remain examples.
     ai_text_enabled: bool = False
+    ai_interview_enabled: bool = False  # [新增] 自动延展访谈独立开关
     ai_text_provider: str = "mock"
     # 场景仅用于登记 Mock 任务，已登记任务沿用自己的配置快照。
     ai_text_mock_scenario: MockExtractionScenario = "success"

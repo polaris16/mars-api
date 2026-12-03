@@ -8,6 +8,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.database import SessionLocal
 from app.services.memory_extraction_service import MemoryExtractionService
+from app.services.memory_interview_service import GENERATE, SUMMARIZE
+from app.services.memory_interview_worker import MemoryInterviewWorker
 from app.services.memory_pipeline import MemoryPipelineService
 
 
@@ -19,6 +21,7 @@ def main() -> None:
     logger = logging.getLogger(__name__)
     service = MemoryExtractionService()
     pipeline = MemoryPipelineService(service.settings)
+    interview = MemoryInterviewWorker(service.settings)
     if not (service.model.available or pipeline.asr.available):
         parser.exit(2, "The AI text and ASR providers are unavailable.\n")
     while True:
@@ -28,6 +31,9 @@ def main() -> None:
                 for execute in (
                     lambda: pipeline.run(db, "asr"),
                     lambda: pipeline.run(db, "organization"),
+                    # [新增] 等待整理稿的访谈任务复用同一 Worker。
+                    lambda: interview.run(db, SUMMARIZE),
+                    lambda: interview.run(db, GENERATE),
                     lambda: service.run(db),
                 ):
                     processed = execute() or processed

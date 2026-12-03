@@ -1,6 +1,8 @@
 """数据库模型；新增模型后需在此导入，供 Alembic 发现。"""
 
 from app.models.base import Base
+from app.models.t_memory_interview_question import MemoryInterviewQuestion
+from app.models.t_memory_interview_reference import MemoryInterviewReference
 from app.models.t_auth_session import AuthSession
 from app.models.t_interest_domain import InterestDomain
 from app.models.t_fragment_attachment import FragmentAttachment
@@ -161,4 +163,6 @@ __all__ = [
     "ChatConversation",
     "ChatConversationMember",
     "ChatMessage",
+    "MemoryInterviewQuestion",
+    "MemoryInterviewReference",
 ]

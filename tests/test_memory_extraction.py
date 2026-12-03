@@ -54,6 +54,7 @@ from app.schemas.memory_extraction import EntityMention, ExtractedElement, Struc
 from app.services.audio_transcription import AudioTranscriptionModel
 from app.services.memory_extraction_service import MemoryExtractionService
 from app.services.memory_pipeline import MemoryPipelineService
+from app.models import MemoryInterviewQuestion, MemoryInterviewReference
 from app.services.memory_validation_service import MemoryValidationService
 from app.services.narrative_organization import organize_narrative
 from app.services.object_storage_service import ObjectStorageService
@@ -100,13 +101,15 @@ def extraction_api(tmp_path, monkeypatch):
         MemoryValidationJob, MemoryConflict,
     )
     graph_models = (MemoryGraphEvent, MemoryGraphEventElement)
+    interview_models = (MemoryInterviewQuestion, MemoryInterviewReference)
     # [删除-旧] for model in (MemorySession, MemoryFragment, MemoryContributor, MemoryElement, AIProcessingJob, *version_models):
     # [新增] 图谱共享测试通过用户关系接口发起真实授权流程。
     # [新增] 联系人贡献回归通过实际上传入口新增媒体对象和附件关联。
     for model in (
         MemorySession, MemoryFragment, MemoryContributor, MemoryElement, UserRelationship,
-        MediaAsset, FragmentAttachment, AIProcessingJob, *version_models,
-        *validation_models, *graph_models,
+        MediaAsset, FragmentAttachment, AIProcessingJob, FamilyPromptPermission, FamilyPrompt,
+        *version_models,
+        *validation_models, *graph_models, *interview_models,
     ):
         column = model.__table__.c.id
         monkeypatch.setattr(column, "type", column.type.with_variant(Integer(), "sqlite"))
@@ -130,6 +133,7 @@ def extraction_api(tmp_path, monkeypatch):
         (MemoryValidationJob, "input_payload"),
         (MemoryValidationJob, "result_payload"),
         (MemoryConflict, "conflict_payload"),
+        (MemoryInterviewReference, "draft_ranges"),
         (MemoryConflict, "resolution_payload"),
     ):
         column = model.__table__.columns[name]
@@ -140,7 +144,8 @@ def extraction_api(tmp_path, monkeypatch):
         if index.name == "uq_t_memory_element_fragment_sequence_active":
             monkeypatch.setitem(index.dialect_options["sqlite"], "where", text("is_del = false"))
     # [删除-旧] for model in validation_models:
-    for model in (UserRelationship, MediaAsset, FragmentAttachment, *validation_models, *graph_models):
+    for model in (UserRelationship, MediaAsset, FragmentAttachment,
+                  *validation_models, *graph_models, *interview_models):
         for index in model.__table__.indexes:
             predicate = index.dialect_options["postgresql"].get("where")
             if predicate is not None:
@@ -182,6 +187,7 @@ def extraction_api(tmp_path, monkeypatch):
             *version_models,
             *validation_models,
             *graph_models,
+            *interview_models,
         )
         MemorySession.metadata.create_all(db, tables=[model.__table__ for model in models])
         db.execute(text("INSERT INTO t_memory_session (id, owner_user_id) VALUES (11, 1), (12, 1)"))

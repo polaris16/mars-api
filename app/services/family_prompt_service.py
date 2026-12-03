@@ -22,6 +22,7 @@ from app.schemas.family_prompt import FamilyPromptSort
 from app.schemas.list_sort import IdSort
 from app.schemas.memory import SessionCreate
 from app.services.benefit_common import page_data, select_page, utc
+from app.services import memory_interview_service as interviews
 # [删除-旧] from app.services.chat_service import _contact_groups, _lock_contact_group
 # [删除-旧] from app.services.memory_service import CONFIRMED_UPLOAD_STATES, MemoryService, UploadItemError
 from app.services.memory_service import MemoryService
@@ -531,12 +532,13 @@ def _story_recordings(prompt):
     )
 
 
-def complete_story(db, actor, prompt_id):
+# [删除-旧] def complete_story(db, actor, prompt_id):
+def complete_story(db, actor, prompt_id, options=None):
     """[新增] 由接收者完成任务并固定本次分享的片段范围。"""
     with db.begin():
         prompt = _prompt(db, actor, prompt_id, recipient=True, lock=True, lock_story=True)
         if prompt.completed_at is not None:
-            return _completed_view(prompt)
+            return _completed_interview(db, prompt, _story_session(db, prompt), options)
         story = _story_session(db, prompt)
         if story is None or prompt.first_recorded_at is None:
             raise _problem(409, "family_prompt_recording_required", "请先保存至少一段录音")
@@ -550,7 +552,29 @@ def complete_story(db, actor, prompt_id):
         prompt.completed_at = _now()
         prompt.shared_fragment_ids = fragment_ids
         _stamp(prompt, actor, prompt.completed_at)
-        return _completed_view(prompt)
+        return _completed_interview(db, prompt, story, options)
+
+
+def _completed_interview(db, prompt, story, options):
+    """[新增] 访谈暂不可用时仍保存点题完成和原分享快照。"""
+    result = _completed_view(prompt)
+    if not get_settings().ai_interview_enabled or (options and not options.generate_interview):
+        return result
+    try:
+        with db.begin_nested():
+            if story is None:
+                raise interviews.missing()
+            job = interviews.request_generation(
+                db, story, prompt.shared_fragment_ids, prompt_id=prompt.id,
+                allow_external=bool(options and options.allow_external_processing),
+            )
+            result["interview_job_id"] = job.id
+    except HTTPException as exc:
+        if options is not None:
+            result["interview_error_code"] = (
+                exc.detail.get("code") if isinstance(exc.detail, dict) else "interview_source_changed"
+            )
+    return result
 
 
 def read_shared_story(db, actor, prompt_id, storage):
