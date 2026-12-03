@@ -1,4 +1,4 @@
-"""[新增] 青年伙伴注册及公开资料。"""
+"""青年伙伴注册及公开资料。"""
 
 from sqlalchemy import (
     BigInteger,

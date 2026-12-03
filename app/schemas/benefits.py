@@ -29,6 +29,8 @@ BenefitPackageSort = Literal["default", "title_asc", "title_desc"]
 # 对普通业务列表公开各自可排序的字段。
 BenefitNameSort = Literal["default", "name_asc", "name_desc"]
 BenefitPlanSort = Literal["default", "title_asc", "title_desc"]
+# [新增] 权益计划可按企业聚合，默认兼容原有计划列表。
+BenefitPlanGrouping = Literal["plan", "enterprise"]
 BenefitStaffSort = Literal["default", "role_asc", "role_desc"]
 BenefitPurchaseSort = Literal["default", "created_at_asc", "created_at_desc"]
 BenefitInvitationSort = Literal["default", "expires_at_asc", "expires_at_desc"]
@@ -322,14 +324,25 @@ class BenefitGrantView(BaseModel):
     cards: list[BenefitGrantCardView]
 
 
-class BenefitPlanView(BaseModel):
-    enterprise: EnterpriseSummary
+# [删除-旧] class BenefitPlanView(BaseModel):
+#     enterprise: EnterpriseSummary
+class BenefitPlanPackageView(BaseModel):
     package_id: int
     plan_name: str
     icon_url: str | None
     grant_ids: list[int]
     cards: list[BenefitPlanCardView]
     contacts: list[BenefitContactView]
+
+
+class BenefitPlanView(BenefitPlanPackageView):
+    enterprise: EnterpriseSummary
+
+
+class BenefitPlansByEnterpriseView(BaseModel):
+    enterprise: EnterpriseSummary
+    card_count: int
+    packages: list[BenefitPlanPackageView]
 
 
 class BenefitInvitationItem(BaseModel):

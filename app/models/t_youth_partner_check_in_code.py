@@ -1,4 +1,4 @@
-"""[新增] 到场核销的一次性二维码摘要。"""
+"""到场核销的一次性二维码摘要。"""
 
 from sqlalchemy import (
     BigInteger,

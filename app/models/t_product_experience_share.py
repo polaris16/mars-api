@@ -1,4 +1,4 @@
-"""[新增] 正式作品在好友之间的站内分享和撤回。"""
+"""正式作品在好友之间的站内分享和撤回。"""
 
 from sqlalchemy import (
     BigInteger,

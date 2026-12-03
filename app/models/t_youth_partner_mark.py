@@ -1,4 +1,4 @@
-"""[新增] 登录用户的个人青年伙伴收藏。"""
+"""登录用户的个人青年伙伴收藏。"""
 
 from sqlalchemy import BigInteger, Column, ForeignKey, Index, text
 

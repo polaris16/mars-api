@@ -1,4 +1,4 @@
-"""[新增] 青年伙伴证件查看链接签发记录。"""
+"""青年伙伴证件查看链接签发记录。"""
 
 from sqlalchemy import BigInteger, Column, ForeignKey, Index
 

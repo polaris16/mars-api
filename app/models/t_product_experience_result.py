@@ -1,4 +1,4 @@
-"""[新增] 用户确认并完成权益扣次的产品体验作品。"""
+"""用户确认并完成权益扣次的产品体验作品。"""
 
 from sqlalchemy import BigInteger, Column, ForeignKey, ForeignKeyConstraint, Index, UniqueConstraint
 

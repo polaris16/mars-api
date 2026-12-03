@@ -1,4 +1,4 @@
-"""[新增] 一次作品权益的体验轮次和预览计数。"""
+"""一次作品权益的体验轮次和预览计数。"""
 
 from sqlalchemy import (
     BigInteger,

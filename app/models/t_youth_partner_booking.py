@@ -1,4 +1,4 @@
-"""[新增] 青年伙伴预约地点和占用扩展。"""
+"""青年伙伴预约地点和占用扩展。"""
 
 from sqlalchemy import (
     BigInteger,

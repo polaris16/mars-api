@@ -1,4 +1,4 @@
-"""[新增] 青年伙伴工作日及休息日排班模板。"""
+"""青年伙伴工作日及休息日排班模板。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, SmallInteger, String, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB

@@ -1,4 +1,4 @@
-"""[新增] 固定产品资料和生成能力的发布版本。"""
+"""固定产品资料和生成能力的发布版本。"""
 
 from sqlalchemy import (
     BigInteger,

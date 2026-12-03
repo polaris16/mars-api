@@ -1,4 +1,4 @@
-"""[新增] 青年伙伴开放预约的时间区间。"""
+"""青年伙伴开放预约的时间区间。"""
 
 from sqlalchemy import (
     BigInteger,

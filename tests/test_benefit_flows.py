@@ -582,6 +582,64 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
         }
 
 
+    # [新增] 同一家企业有两个计划时，按企业分页应在同一页返回两个完整计划。
+    second_batch = send(
+        client,
+        "POST",
+        f"{OPS}/benefit-purchases",
+        platform,
+        {
+            "enterprise_id": org,
+            "package_id": package,
+            "purchase_reference": "SALE-03",
+            "purchased_units": 1,
+            "paid_amount_minor": 2500,
+            "issue_until": (now + timedelta(days=4)).isoformat(),
+            "claim_until": (now + timedelta(days=5)).isoformat(),
+            "service_valid_from": (now - timedelta(days=1)).isoformat(),
+            "service_valid_until": (now + timedelta(days=30)).isoformat(),
+        },
+        201,
+    )["id"]
+    send(
+        client, "POST", f"{OPS}/benefit-purchases/{second_batch}/activate", platform,
+        {"paid_at": now.isoformat()},
+    )
+    issued = send(
+        client, "POST", f"{team}/benefit-purchases/{second_batch}/issues", platform,
+        opts, 201, uuid4(),
+    )
+    send(
+        client, "POST", f"{USER}/benefit-claims", customer,
+        {"grant_id": issued["items"][0]["grant_id"]}, 201,
+    )
+
+    path = f"{USER}/benefit-plans"
+    legacy = send(client, "GET", path, customer)
+    assert legacy["total"] == 3
+    assert send(client, "GET", f"{path}?group_by=plan", customer) == legacy
+    expected = [plan for plan in legacy["items"] if plan["enterprise"]["id"] == org]
+    grouped = send(client, "GET", f"{path}?group_by=enterprise&page_size=1", customer)
+    assert (grouped["total"], grouped["page"], grouped["page_size"]) == (2, 1, 1)
+    [first] = grouped["items"]
+    assert first == {
+        "enterprise": expected[0]["enterprise"],
+        "card_count": sum(len(plan["cards"]) for plan in expected),
+        "packages": [
+            {key: value for key, value in plan.items() if key != "enterprise"} for plan in expected
+        ],
+    }
+    second = send(client, "GET", f"{path}?group_by=enterprise&page_size=1&page=2", customer)
+    assert second["items"][0]["enterprise"]["id"] == extra
+    filtered = send(
+        client, "GET", f"{path}?group_by=enterprise&enterprise_id={org}&sort=title_asc", customer
+    )
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["packages"][0]["package_id"] == package
+    assert send(client, "GET", f"{path}?group_by=enterprise", provider)["total"] == 0
+    send(client, "GET", f"{path}?group_by=unsupported", customer, expected=422)
+
+
 def test_benefit_booking_reschedule_complete_and_failed_reservation(benefits, monkeypatch):
     client, platform, customer, provider, enterprise, batch, _, now = configure(benefits, 1)
     record = send(

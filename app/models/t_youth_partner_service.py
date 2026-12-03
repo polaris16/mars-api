@@ -1,4 +1,4 @@
-"""[新增] 青年伙伴获准提供的权益服务版本。"""
+"""青年伙伴获准提供的权益服务版本。"""
 
 from sqlalchemy import (
     BigInteger,

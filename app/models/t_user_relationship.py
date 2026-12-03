@@ -1,4 +1,4 @@
-"""[新增] 持久化联系人、亲属、代理等注册用户关系。"""
+"""持久化联系人、亲属、代理等注册用户关系。"""
 
 # [删除-旧] """Registered-user family, care, and delegation relationships."""
 

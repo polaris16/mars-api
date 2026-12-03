@@ -20,7 +20,12 @@ from app.models import (
     BenefitServiceVersion,
     Enterprise,
 )
-from app.schemas.benefits import BenefitInvitationSort, BenefitNameSort, BenefitPlanSort
+from app.schemas.benefits import (
+    BenefitInvitationSort,
+    BenefitNameSort,
+    BenefitPlanGrouping,
+    BenefitPlanSort,
+)
 from app.services.benefit_catalog import (
     ENTERPRISE_FIELDS,
     BenefitCatalogService,
@@ -502,7 +507,17 @@ class BenefitGrantService:
             planned.append(plan)
         return sorted(planned, key=lambda plan: (plan["enterprise"]["id"], plan["package_id"]))
 
-    def plans(self, ctx, enterprise_id, page, size, *, sort: BenefitPlanSort = "default"):
+    # [删除-旧] def plans(self, ctx, enterprise_id, page, size, *, sort: BenefitPlanSort = "default"):
+    def plans(
+        self,
+        ctx,
+        enterprise_id,
+        page,
+        size,
+        *,
+        sort: BenefitPlanSort = "default",
+        group_by: BenefitPlanGrouping = "plan",
+    ):
         with ctx.db.begin():
             plans = self.grouped_plans(ctx.db, ctx.actor_id, enterprise_id)
             # 先合并同一计划的卡片，再排序和切页。同名沿用原始顺序。
@@ -510,7 +525,23 @@ class BenefitGrantService:
                 plans.sort(
                     key=lambda plan: plan["plan_name"].casefold(), reverse=sort == "title_desc"
                 )
-            return page_data(plans[(page - 1) * size : page * size], page, size, len(plans))
+            # [删除-旧] return page_data(plans[(page - 1) * size : page * size], page, size, len(plans))
+            rows = plans
+            if group_by == "enterprise":
+                groups = {}
+                for plan in plans:
+                    enterprise = plan["enterprise"]
+                    group = groups.setdefault(
+                        enterprise["id"],
+                        {"enterprise": enterprise, "card_count": 0, "packages": []},
+                    )
+                    group["packages"].append(
+                        {key: value for key, value in plan.items() if key != "enterprise"}
+                    )
+                    group["card_count"] += len(plan["cards"])
+                # [新增] 按企业分页，标题排序只改变企业内部的计划顺序。
+                rows = [groups[org_id] for org_id in sorted(groups)]
+            return page_data(rows[(page - 1) * size : page * size], page, size, len(rows))
 
     def enterprises(
         self,

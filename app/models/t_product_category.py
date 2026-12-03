@@ -1,4 +1,4 @@
-"""[新增] 产品目录分类。"""
+"""产品目录分类。"""
 
 from sqlalchemy import BigInteger, Boolean, Column, Integer, String, text
 

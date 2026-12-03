@@ -1,4 +1,4 @@
-"""[新增] 产品版本使用的封面和模型参考图。"""
+"""产品版本使用的封面和模型参考图。"""
 
 from sqlalchemy import (
     BigInteger,

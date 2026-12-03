@@ -1,4 +1,4 @@
-"""[新增] 领取人对已完成青年伙伴服务的评价。"""
+"""领取人对已完成青年伙伴服务的评价。"""
 
 from sqlalchemy import (
     BigInteger,

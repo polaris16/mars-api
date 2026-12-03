@@ -1,4 +1,4 @@
-"""[新增] 保存每次向所有者展示的核对问题版本。"""
+"""保存每次向所有者展示的核对问题版本。"""
 
 from sqlalchemy import (
     BigInteger,

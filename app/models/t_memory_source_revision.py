@@ -1,4 +1,4 @@
-"""[新增] 记忆片段原文及转写版本。"""
+"""记忆片段原文及转写版本。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB

@@ -1,4 +1,4 @@
-"""[新增] 独立于发布版本的产品主档。"""
+"""独立于发布版本的产品主档。"""
 
 from sqlalchemy import BigInteger, Boolean, Column, Integer, String, text
 

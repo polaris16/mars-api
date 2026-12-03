@@ -1,4 +1,4 @@
-"""[新增] 青年伙伴私有身份证照片引用。"""
+"""青年伙伴私有身份证照片引用。"""
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, ForeignKey
 

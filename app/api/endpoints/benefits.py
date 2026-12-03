@@ -26,7 +26,9 @@ from app.schemas.benefits import (
     BenefitOrderView,
     BenefitPackageSort,
     BenefitPage,
+    BenefitPlanGrouping,
     BenefitPlanSort,
+    BenefitPlansByEnterpriseView,
     BenefitPlanView,
     BenefitPurchaseSort,
     BenefitServiceSort,
@@ -434,15 +436,21 @@ def list_my_benefit_enterprises(
     return grants.enterprises(ctx, page.number, page.size, sort=sort, paginate_results=paginate)
 
 
-@consumer.get("/benefit-plans", response_model=BenefitPage[BenefitPlanView])
+# [删除-旧] @consumer.get("/benefit-plans", response_model=BenefitPage[BenefitPlanView])
+@consumer.get(
+    "/benefit-plans",
+    response_model=BenefitPage[BenefitPlanView] | BenefitPage[BenefitPlansByEnterpriseView],
+)
 def list_my_benefit_plans(
     ctx: Context,
     page: Page,
     enterprise_id: Id | None = None,
     paginate: PaginateOnly = True,
     sort: BenefitPlanSort = "default",
+    group_by: BenefitPlanGrouping = "plan",
 ) -> dict:
-    return grants.plans(ctx, enterprise_id, page.number, page.size, sort=sort)
+    # [删除-旧] return grants.plans(ctx, enterprise_id, page.number, page.size, sort=sort)
+    return grants.plans(ctx, enterprise_id, page.number, page.size, sort=sort, group_by=group_by)
 
 
 @consumer.get("/benefit-grants/{grant_id}", response_model=BenefitGrantView)
