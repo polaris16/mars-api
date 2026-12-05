@@ -13,6 +13,44 @@ from sqlalchemy import Column, Integer, MetaData, Table, create_engine, inspect
 from app.models import Base
 
 
+def test_wish_revision_creates_all_tables_and_preserves_existing_history():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261204_01:20261204_02", sql=True)
+    sql = output.getvalue()
+    tables = [table for name, table in Base.metadata.tables.items() if name.startswith("t_memory_wish")]
+    assert len(tables) == 8
+    for table in tables:
+        assert f"CREATE TABLE {table.name}" in sql
+        for column in table.columns:
+            assert column.comment and f"COMMENT ON COLUMN {table.name}.{column.name}" in sql
+    for table, name in (("t_chat_message", "wish_achievement_share_id"), ("t_memory_fragment", "wish_external_scope")):
+        assert f"COMMENT ON COLUMN {table}.{name} IS '{Base.metadata.tables[table].c[name].comment}'" in sql
+    output.truncate(0)
+    output.seek(0)
+    command.downgrade(config, "20261204_02:20261204_01", sql=True)
+    assert output.getvalue().index("Wish history and consent") < output.getvalue().index("DROP TABLE")
+
+
+def test_recording_privacy_revision_keeps_completed_empty_shares_and_guards_downgrade():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261203_01:20261204_01", sql=True)
+    sql = output.getvalue()
+    assert "ADD COLUMN is_private BOOLEAN DEFAULT false NOT NULL" in sql
+    assert "COMMENT ON COLUMN t_memory_fragment.is_private" in sql
+    assert "CONSTRAINT ck_memory_fragment_audio_privacy" in sql
+    assert "DROP CONSTRAINT ck_family_prompt_shared_fragments" in sql
+    output.truncate(0)
+    output.seek(0)
+    command.downgrade(config, "20261204_01:20261203_01", sql=True)
+    sql = output.getvalue()
+    assert sql.index("WHERE is_private") < sql.index("DROP COLUMN is_private")
+    assert "ADD CONSTRAINT ck_family_prompt_shared_fragments" in sql
+
+
 def test_memory_interview_revision_generates_postgresql_sql():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     output = StringIO()

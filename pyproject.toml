@@ -29,6 +29,9 @@ dev = ["pytest>=8.0,<10.0"]
 [tool.setuptools.packages.find]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+app = ["assets/product-experience-demo/*.jpg"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

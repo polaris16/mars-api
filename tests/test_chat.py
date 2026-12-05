@@ -16,6 +16,7 @@ from app.models import (
     ChatConversation,
     ChatConversationMember,
     ChatMessage,
+    MemoryWishAchievementShare,
     YouthPartnerProfile,
 )
 from app.services import chat_service
@@ -45,6 +46,7 @@ def chat(benefits, monkeypatch):
                 ChatConversation.__table__,
                 ChatConversationMember.__table__,
                 ChatMessage.__table__,
+                MemoryWishAchievementShare.__table__,
             ],
         )
     actors = [login(client, f"1380000000{i}") for i in (1, 2, 3)]

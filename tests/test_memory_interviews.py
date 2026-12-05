@@ -11,6 +11,7 @@ from app.services.memory_interview_worker import MemoryInterviewWorker
 from app.services.memory_pipeline import MemoryPipelineService
 from test_family_prompts import BASE, PERMISSIONS, send_prompt
 from test_memory_extraction import OWNER, VIEWER, SESSION, _store_mock_audio, extraction_api, save_text
+from test_recording_privacy import save_recording, upload_recording
 from test_regional_uploads import configure
 from test_user_relationships import confirm_relationship
 
@@ -199,6 +200,124 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     assert client.get(QUESTIONS, headers=VIEWER).json()["total"] == 0
     shared = client.get(f"{family_url}/story", headers=VIEWER).json()
     assert [item["id"] for item in shared["fragments"]] == [saved.json()["id"]]
+
+
+# [新增] 复用真实点题、V2 音频上传和片段保存入口构造访谈样本。
+def _family_story(client, monkeypatch):
+    settings = enable(client, monkeypatch)
+    configure(monkeypatch)
+    monkeypatch.setattr(settings, "ai_asr_enabled", True)
+    monkeypatch.setattr(settings, "ai_asr_provider", "mock")
+    confirm_relationship(client, OWNER, VIEWER, user_id=2, kind="contact", code="contact_of")
+    permission = client.post(PERMISSIONS, headers=OWNER, json={"sender_user_id": 2})
+    assert permission.status_code == 201, permission.text
+    prompt, _ = send_prompt(client, VIEWER, permission.json()["id"], "小时候的家")
+    url = f"{BASE}/{prompt}"
+    response = client.post(f"{url}/start-recording", headers=OWNER)
+    assert response.status_code == 201, response.text
+    return settings, url, response.json()["session_id"]
+
+
+def _record_family_audio(client, session_id, number, *, private=False):
+    audio = b"RIFF\x00\x00\x00\x00WAVE" + bytes([number])
+    asset = upload_recording(client, session_id, audio=audio)
+    return save_recording(client, session_id, asset, is_private=private)["id"]
+
+
+def test_long_family_interview_preserves_share_and_bounds_model_input(extraction_api, monkeypatch):
+    client, factory = extraction_api
+    settings, url, session_id = _family_story(client, monkeypatch)
+    assert client.get(f"{url}/interview", headers=OWNER).json()["status"] == "not_started"
+    _record_family_audio(client, session_id, 100, private=True)
+    shared = [_record_family_audio(client, session_id, index) for index in range(21)]
+    complete = client.post(f"{url}/complete", headers=OWNER)
+    assert complete.status_code == 200, complete.text
+    body = complete.json()
+    assert body["interview"]["status"] == "queued"
+    job_id = body["interview_job_id"]
+    resumed = client.get(f"{url}/interview", headers=OWNER)
+    assert resumed.json()["job"]["id"] == job_id
+    assert resumed.headers["cache-control"] == "no-store"
+    assert client.get(f"{url}/interview", headers=VIEWER).status_code == 404
+    assert [row["id"] for row in client.get(f"{url}/story", headers=VIEWER).json()["fragments"]] == shared
+
+    with factory() as db:
+        pipeline = MemoryPipelineService()
+        for _ in range(22):
+            assert pipeline.run(db, "asr")
+            assert pipeline.run(db, "organization")
+
+    max_chars = 220
+    monkeypatch.setattr(settings, "ai_text_max_input_chars", max_chars)
+    observed = []
+    generate_question = MemoryInterviewWorker._generate
+
+    def check_model_input(self, task, paragraphs, previous, attempt):
+        assert sum(len(item.text) for _, item in paragraphs) <= max_chars
+        observed.extend(fragment_id for fragment_id, _ in paragraphs)
+        return generate_question(self, task, paragraphs, previous, attempt)
+
+    monkeypatch.setattr(MemoryInterviewWorker, "_generate", check_model_input)
+    process(factory, job_type=GENERATE)
+    assert len(observed) == 20
+    assert observed[0] == shared[0] and observed[-1] in shared[-2:]
+    assert set(observed) <= set(shared)
+    status = client.get(f"{url}/interview", headers=OWNER).json()
+    assert status["status"] == "question_ready"
+    assert status["job"]["id"] == job_id
+    detail = client.get(f"{QUESTIONS}/{status['job']['question_id']}", headers=OWNER).json()
+    assert detail["references"][0]["fragment_id"] == observed[0]
+    assert detail["references"][0]["draft_ranges"][0]["text_ranges"]
+    assert client.post(f"{url}/complete", headers=OWNER).json()["interview_job_id"] == job_id
+
+
+def test_family_interview_shows_failure_and_recovers_from_original_share(extraction_api, monkeypatch):
+    client, factory = extraction_api
+    settings, url, session_id = _family_story(client, monkeypatch)
+    removed = _record_family_audio(client, session_id, 0)
+    retained = _record_family_audio(client, session_id, 1)
+    with factory() as db:
+        pipeline = MemoryPipelineService()
+        for _ in range(2):
+            assert pipeline.run(db, "asr")
+            assert pipeline.run(db, "organization")
+
+    monkeypatch.setattr(settings, "memory_pipeline_enabled", False)
+    result = client.post(f"{url}/complete", headers=OWNER)
+    assert result.status_code == 200, result.text
+    completed = result.json()
+    assert completed["recording_status"] == "completed"
+    assert completed["interview_error_code"] == "interview_model_unavailable"
+    failed_id = completed["interview_job_id"]
+    state = client.get(f"{url}/interview", headers=OWNER).json()
+    assert state["status"] == "failed" and state["can_retry"]
+    assert state["job"]["id"] == failed_id and state["job"]["attempt_count"] == 0
+
+    response = client.delete(f"/api/recording-sessions/{session_id}/fragments/{removed}", headers=OWNER)
+    assert response.status_code == 200, response.text
+    monkeypatch.setattr(settings, "memory_pipeline_enabled", True)
+    later = _record_family_audio(client, session_id, 2)
+    headers = {**OWNER, "Idempotency-Key": str(uuid4())}
+    response = client.post(f"{JOBS}/{failed_id}/retry", headers=headers)
+    assert response.status_code == 202, response.text
+    new_id = response.json()["id"]
+    assert new_id != failed_id
+    assert client.post(f"{JOBS}/{failed_id}/retry", headers=headers).json()["id"] == new_id
+    queued = client.get(f"{url}/interview", headers=OWNER).json()
+    assert queued["status"] == "queued" and queued["job"]["id"] == new_id
+    with monkeypatch.context() as force_disabled:
+        force_disabled.setattr(settings, "ai_interview_enabled", False)
+        disabled = client.get(f"{url}/interview", headers=OWNER).json()
+        assert disabled["status"] == "disabled" and disabled["job"]["id"] == new_id
+    with factory() as db:
+        sources = db.get(AIProcessingJob, new_id).input_payload["fragment_ids"]
+        assert sources == [retained] and later not in sources
+    monkeypatch.setattr(settings, "ai_text_mock_scenario", "empty")
+    process(factory, job_type=GENERATE)
+    status = client.get(f"{url}/interview", headers=OWNER).json()
+    assert status["status"] == "no_question" and not status["can_retry"]
+    assert status["job"]["outcome"] == "no_question"
+    assert [row["id"] for row in client.get(f"{url}/story", headers=VIEWER).json()["fragments"]] == [retained]
 
 
 def test_answer_retained_when_summary_fails_and_retry_does_not_duplicate(extraction_api, monkeypatch):

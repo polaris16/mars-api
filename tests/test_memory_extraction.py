@@ -20,6 +20,17 @@ from app.db.database import get_db
 from app.main import create_app
 from app.models import (
     AIProcessingJob,
+    ChatConversation,
+    ChatConversationMember,
+    ChatMessage,
+    MemoryWish,
+    MemoryWishEvidence,
+    MemoryWishShareSetting,
+    MemoryWishFeedback,
+    MemoryWishFulfillment,
+    MemoryWishAchievement,
+    MemoryWishAchievementShare,
+    MemoryWishAchievementPhoto,
     FragmentAttachment,
     LifeEntity,
     LifeEntityAlias,
@@ -84,6 +95,7 @@ def extraction_api(tmp_path, monkeypatch):
     @event.listens_for(engine, "connect")
     def add_functions(connection, _):
         connection.create_function("btrim", 1, str.strip)
+        connection.create_function("char_length", 1, lambda value: len(value) if value else 0)
         def jsonb_typeof(value):
             parsed = json.loads(value) if value is not None else None
             return "object" if isinstance(parsed, dict) else "array" if isinstance(parsed, list) else "null"
@@ -102,6 +114,10 @@ def extraction_api(tmp_path, monkeypatch):
     )
     graph_models = (MemoryGraphEvent, MemoryGraphEventElement)
     interview_models = (MemoryInterviewQuestion, MemoryInterviewReference)
+    wish_models = (
+        MemoryWish, MemoryWishEvidence, MemoryWishShareSetting, MemoryWishFeedback,
+        MemoryWishFulfillment, MemoryWishAchievement, MemoryWishAchievementShare, MemoryWishAchievementPhoto,
+    )
     # [删除-旧] for model in (MemorySession, MemoryFragment, MemoryContributor, MemoryElement, AIProcessingJob, *version_models):
     # [新增] 图谱共享测试通过用户关系接口发起真实授权流程。
     # [新增] 联系人贡献回归通过实际上传入口新增媒体对象和附件关联。
@@ -109,7 +125,8 @@ def extraction_api(tmp_path, monkeypatch):
         MemorySession, MemoryFragment, MemoryContributor, MemoryElement, UserRelationship,
         MediaAsset, FragmentAttachment, AIProcessingJob, FamilyPromptPermission, FamilyPrompt,
         *version_models,
-        *validation_models, *graph_models, *interview_models,
+        *validation_models, *graph_models, *interview_models, *wish_models,
+        ChatConversation, ChatMessage, MemorySessionMember,
     ):
         column = model.__table__.c.id
         monkeypatch.setattr(column, "type", column.type.with_variant(Integer(), "sqlite"))
@@ -134,6 +151,8 @@ def extraction_api(tmp_path, monkeypatch):
         (MemoryValidationJob, "result_payload"),
         (MemoryConflict, "conflict_payload"),
         (MemoryInterviewReference, "draft_ranges"),
+        (MemoryWishEvidence, "draft_ranges"),
+        (MemoryWishFeedback, "seen_expression_keys"),
         (MemoryConflict, "resolution_payload"),
     ):
         column = model.__table__.columns[name]
@@ -145,7 +164,7 @@ def extraction_api(tmp_path, monkeypatch):
             monkeypatch.setitem(index.dialect_options["sqlite"], "where", text("is_del = false"))
     # [删除-旧] for model in validation_models:
     for model in (UserRelationship, MediaAsset, FragmentAttachment,
-                  *validation_models, *graph_models, *interview_models):
+                  *validation_models, *graph_models, *interview_models, *wish_models):
         for index in model.__table__.indexes:
             predicate = index.dialect_options["postgresql"].get("where")
             if predicate is not None:
@@ -188,6 +207,8 @@ def extraction_api(tmp_path, monkeypatch):
             *validation_models,
             *graph_models,
             *interview_models,
+            *wish_models,
+            ChatConversation, ChatConversationMember, ChatMessage,
         )
         MemorySession.metadata.create_all(db, tables=[model.__table__ for model in models])
         db.execute(text("INSERT INTO t_memory_session (id, owner_user_id) VALUES (11, 1), (12, 1)"))

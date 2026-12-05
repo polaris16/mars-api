@@ -111,6 +111,33 @@ def test_send_code_returns_same_success_for_unknown_or_deleted_phone(client: Tes
         assert response.status_code == 200
 
 
+# [新增] 格式无效时，即使用正确验证码也不能进入认证服务。
+@pytest.mark.parametrize(
+    "phone",
+    [
+        "1380000000",
+        "138000000000",
+        "12800000000",
+        "1380000000a",
+        "１３８００００００００",
+        "+8613800000000",
+        13800000000,
+    ],
+)
+def test_auth_rejects_invalid_phone_before_calling_service(client, monkeypatch, phone):
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("无效手机号不应进入认证服务")
+
+    monkeypatch.setattr(AuthService, "send_code", unexpected_call)
+    monkeypatch.setattr(AuthService, "login", unexpected_call)
+
+    sent = client.post("/api/auth/send-code", json={"phone": phone})
+    logged_in = client.post("/api/auth/login", json={"phone": phone, "code": "123456"})
+    for response in (sent, logged_in):
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"][0]["loc"] == ["body", "phone"]
+
+
 def test_login_with_fixed_code_returns_bearer_token(client: TestClient):
     response = client.post(
         "/api/auth/login",

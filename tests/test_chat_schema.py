@@ -12,7 +12,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
 
-from app.models import Base, ChatConversation, ChatConversationMember, ChatMessage
+from app.models import Base, ChatConversation, ChatConversationMember, ChatMessage, MemoryWishAchievementShare
 
 PREVIOUS = "20261125_02"
 REVISION = "20261125_03"
@@ -40,6 +40,9 @@ def test_chat_migration_creates_schema_without_rewriting_existing_business_data(
         assert f"COMMENT ON TABLE {table.name} IS '{table.comment}'" in sql
         for column in table.c:
             assert column.comment and re.search(r"[\u4e00-\u9fff]", column.comment)
+            if table.name == "t_chat_message" and column.name in {"wish_achievement_share_id", "message_type"}:
+                # 照片卡字段及类型注释由心愿迁移验证。
+                continue
             assert f"COMMENT ON COLUMN {table.name}.{column.name} IS '{column.comment}'" in sql
         for index in table.indexes:
             assert f"INDEX {index.name} ON {table.name}" in sql
@@ -75,7 +78,7 @@ def test_chat_schema_enforces_membership_sequence_idempotency_and_content():
         db.exec_driver_sql("CREATE TABLE t_youth_partner_profile (id BIGINT PRIMARY KEY)")
         db.exec_driver_sql("INSERT INTO t_user VALUES (1), (2), (3)")
         db.exec_driver_sql("INSERT INTO t_youth_partner_profile VALUES (1)")
-        Base.metadata.create_all(db, tables=TABLES)
+        Base.metadata.create_all(db, tables=[*TABLES, MemoryWishAchievementShare.__table__])
 
         pair = uuid4()
         db.execute(conversation.insert().values(id=1, kind="friend", relationship_pair_id=pair))

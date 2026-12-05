@@ -145,6 +145,28 @@ def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch, flat_
             "Resource": [f"acs:oss:*:*:mars-test/{staging}"],
         }
     ]
+    # [新增] 同内容换 UUID 会引用原待上传项。只有重申原 UUID 才重新签发 STS。
+    new_item = {**item, "client_file_id": str(uuid4())}
+    duplicate_reply = client.post(
+        f"{base}/batch", headers=owner, json={"items": [new_item], "duplicate_mode": "ask"}
+    )
+    assert duplicate_reply.status_code == 200, duplicate_reply.text
+    (duplicate,) = duplicate_reply.json()["items"]
+    assert (duplicate["status"], duplicate["reason"]) == ("duplicate", "pending_upload")
+    assert duplicate["representative_client_file_id"] == item["client_file_id"]
+    assert duplicate["asset_id"] == grant["asset_id"] and "authorization" not in duplicate
+    assert len(statements) == 1
+
+    replay = client.post(
+        f"{base}/batch", headers=owner, json={"items": [item], "duplicate_mode": "ask"}
+    )
+    assert replay.status_code == 200, replay.text
+    (renewed,) = replay.json()["items"]
+    assert renewed["status"] == "upload_required" and renewed["authorization"]["type"] == "sts"
+    assert (renewed["asset_id"], renewed["object_key"]) == (grant["asset_id"], staging)
+    expiry = datetime.fromisoformat(renewed["expires_at"].replace("Z", "+00:00"))
+    assert expiry == datetime.fromisoformat(duplicate["expires_at"].replace("Z", "+00:00"))
+    assert len(statements) == 2 and statements[0] == statements[1]
     files[staging] = file_data
     payload = {
         "items": [
@@ -306,6 +328,95 @@ def test_regional_batch_uses_allowed_fallback_and_isolates_dedup(memory_api, mon
     )
     listing = client.get(OLD + "11/attachments", headers=owner).json()
     assert client.get(listing[0]["asset"]["download_url"]).content == jpeg
+
+
+def test_source_authorization_can_resume_before_upload_or_after_confirmation(memory_api, monkeypatch):
+    configure(monkeypatch)
+    client, owner, _ = memory_api
+    source = V2 + "11/source-uploads"
+    audio = b"RIFF\x00\x00\x00\x00WAVEretry"
+    body = {
+        **upload_body("retry.wav", "audio", "audio/wav", audio),
+        "purpose": "recording",
+    }
+    granted = client.post(source, json=body, headers=owner)
+    assert granted.status_code == 200, granted.text
+    first = granted.json()
+    authorization = first["authorization"]
+    failed = client.put(
+        authorization["upload_url"],
+        headers=authorization["required_headers"],
+        content=audio + b"too large",
+    )
+    assert failed.status_code == 413, failed.text
+    complete = f"{source}/{first['asset_id']}/complete"
+    receipt = {"client_file_id": body["client_file_id"]}
+    assert client.post(complete, json=receipt, headers=owner).status_code == 409
+
+    retried = client.post(source, json=body, headers=owner)
+    assert retried.status_code == 200, retried.text
+    second = retried.json()
+    assert second["status"] == "upload_required"
+    for key in ("asset_id", "object_key", "expires_at"):
+        assert second[key] == first[key]
+    put(client, second, audio)
+    confirmed = client.post(complete, json=receipt, headers=owner)
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.get(confirmed.json()["download_url"]).content == audio
+    replay = client.post(source, json=body, headers=owner)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == {
+        "status": "reused",
+        "asset_id": first["asset_id"],
+        "client_file_id": body["client_file_id"],
+    }
+
+
+def test_attachment_reauthorization_distinguishes_pending_attempts_and_saved_links(
+    memory_api, monkeypatch,
+):
+    configure(monkeypatch)
+    client, owner, _ = memory_api
+    base = V2 + "11/attachment-uploads"
+    image = PNG + b"retry"
+    item = upload_body("retry.png", "image", "image/png", image)
+    original_request = {"items": [item], "duplicate_mode": "ask"}
+    granted = client.post(base + "/batch", headers=owner, json=original_request)
+    assert granted.status_code == 200, granted.text
+    (first,) = granted.json()["items"]
+
+    retried = client.post(base + "/batch", headers=owner, json=original_request)
+    assert retried.status_code == 200, retried.text
+    (same_attempt,) = retried.json()["items"]
+    assert same_attempt["status"] == "upload_required"
+    for key in ("asset_id", "object_key", "expires_at"):
+        assert same_attempt[key] == first[key]
+
+    new_item = {**item, "client_file_id": str(uuid4())}
+    new_request = {"items": [new_item], "duplicate_mode": "ask"}
+    response = client.post(base + "/batch", headers=owner, json=new_request)
+    assert response.status_code == 200, response.text
+    (duplicate,) = response.json()["items"]
+    assert (duplicate["status"], duplicate["reason"]) == ("duplicate", "pending_upload")
+    assert duplicate["representative_client_file_id"] == item["client_file_id"]
+    assert duplicate["asset_id"] == first["asset_id"]
+    assert "authorization" not in duplicate
+
+    put(client, same_attempt, image)
+    bound = client.post(
+        base + "/batch-complete-and-attach", headers=owner, json={
+            "items": [{"client_file_id": item["client_file_id"], "asset_id": first["asset_id"]}],
+            "duplicate_mode": "ask",
+        },
+    )
+    assert bound.status_code == 200, bound.text
+    (attachment,) = bound.json()["items"]
+    assert attachment["status"] == "attached"
+    replay = client.post(base + "/batch", headers=owner, json=original_request)
+    assert replay.status_code == 200, replay.text
+    (attached,) = replay.json()["items"]
+    assert attached["status"] == "already_attached"
+    assert attached["attachment_id"] == attachment["attachment_id"]
 
 
 def test_regional_source_rejects_missing_target(memory_api, monkeypatch):

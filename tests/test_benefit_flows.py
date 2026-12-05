@@ -41,6 +41,13 @@ class TimestampArrayJSON(TypeDecorator):
 @pytest.fixture
 def benefits(client, monkeypatch, tmp_path):
     """注册真实 Bearer 流程。以隔离 SQLite 跑业务，生产 DDL 由迁移测试另验。"""
+    with contextmanager(app.dependency_overrides[get_db])() as session:
+        configure_benefit_database(session.get_bind(), monkeypatch, tmp_path)
+    return client, tmp_path
+
+
+# [新增] 同一隔离数据库可用于同时验证心愿与权益。
+def configure_benefit_database(engine, monkeypatch, media_root):
     settings = get_settings()
     monkeypatch.setattr(settings, "benefit_enabled", True)
     monkeypatch.setattr(settings, "benefit_bootstrap_admin_user_ids", {1})
@@ -48,9 +55,7 @@ def benefits(client, monkeypatch, tmp_path):
         settings, "benefit_crypto_keys", SecretStr("1:" + urlsafe_b64encode(b"x" * 32).decode())
     )
     monkeypatch.setattr(settings, "object_storage_mode", "mock")
-    monkeypatch.setattr(settings, "object_storage_mock_directory", str(tmp_path))
-    with contextmanager(app.dependency_overrides[get_db])() as session:
-        engine = session.get_bind()
+    monkeypatch.setattr(settings, "object_storage_mock_directory", str(media_root))
     tables = [
         table
         for table in Base.metadata.sorted_tables
@@ -95,7 +100,6 @@ def benefits(client, monkeypatch, tmp_path):
                     monkeypatch.setitem(index.dialect_options["sqlite"], "where", predicate)
         Base.metadata.create_all(conn, tables=tables)
         conn.execute(text("PRAGMA foreign_keys = ON"))
-    return client, tmp_path
 
 
 def doc(root, content):
@@ -114,11 +118,17 @@ def send(client, method, url, headers, body=None, expected=200, key=None):
     return result.json()
 
 
-def configure(benefits, units=2, *, different_description=False, online=False, youth=False):
+def configure(
+    benefits, units=2, *, different_description=False, online=False, youth=False, actors=None
+):
     client, root = benefits
-    platform = login(client, "13800000001")
-    customer = login(client, "13800000002")
-    provider = login(client, "13800000003")
+    # [新增] 使用已有测试账号创建采购，无需在素材测试库启用登录表。
+    if actors is None:
+        platform = login(client, "13800000001")
+        customer = login(client, "13800000002")
+        provider = login(client, "13800000003")
+    else:
+        platform, customer, provider = actors
     send(client, "PUT", f"{OPS}/benefit-staff/1", platform, {"roles": ["dispatcher"]})
     send(client, "PUT", f"{OPS}/benefit-staff/3", platform, {"roles": ["provider"]})
     org = send(
@@ -321,6 +331,20 @@ def test_benefit_catalog_lists_sort_before_paging_and_allow_full_results(benefit
                 ]
 
 
+# [新增] 已签发的旧会话不能用位数不足的存量手机号领取权益。
+def test_benefit_invitations_require_valid_account_phone(benefits):
+    client, _ = benefits
+    customer = login(client, "13800000002")
+    with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
+        db.execute(
+            text("UPDATE t_user SET phone = :invalid WHERE phone = :original"),
+            {"invalid": "1380000000", "original": "13800000002"},
+        )
+
+    result = send(client, "GET", f"{USER}/benefit-invitations", customer, expected=403)
+    assert result["code"] == "benefit_phone_unavailable"
+
+
 def test_benefit_purchase_issuance_claim_merge_and_scope(benefits):
     client, platform, customer, provider, enterprise, batch, version, _ = configure(benefits)
     path = f"/api/enterprises/{enterprise}/benefit-purchases/{batch}"
@@ -343,6 +367,13 @@ def test_benefit_purchase_issuance_claim_merge_and_scope(benefits):
     send(client, "GET", path, provider)
     send(client, "GET", f"{path}/contract", provider, expected=403)
     send(client, "PUT", f"{path}/contacts", platform, {"member_ids": [member["id"]]})
+    # [新增] 批量发放包含 10 位号码时，正确号码也不会占用份额。
+    rejected = send(
+        client, "POST", f"{path}/issues", platform,
+        {"items": [{"recipient_phone": "13800000002"}, {"recipient_phone": "1380000000"}]},
+        expected=422, key=uuid4(),
+    )
+    assert rejected["detail"][0]["loc"] == ["body", "items", 1, "recipient_phone"]
     opts = {"items": [{"recipient_phone": "+8613800000002"}] * 2}
     key = uuid4()
     data = send(client, "POST", f"{path}/issues", platform, opts, 201, key)

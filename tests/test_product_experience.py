@@ -29,6 +29,7 @@ from app.services import aliyun_try_on, product_experience_worker
 from app.services.benefit_common import BenefitError
 from app.services.benefit_common import now_utc
 from app.services.object_storage_service import ObjectStorageService
+from app.services.product_media import OUTPUT_TYPE, decode_image, encode_jpeg
 from test_benefit_flows import OPS, USER, benefits, configure, send
 from test_user_relationships import RELATIONSHIPS, client, confirm_relationship
 
@@ -69,8 +70,11 @@ def _database():
     return contextmanager(app.dependency_overrides[get_db])()
 
 
-def _upload(client, headers, auth_path, complete_prefix, data, *, round_id=None):
-    body = {"filename": "example.png", "content_type": "image/png", "size_bytes": len(data)}
+def _upload(
+    client, headers, auth_path, complete_prefix, data, *, round_id=None, content_type="image/png"
+):
+    filename = "example.jpg" if content_type == "image/jpeg" else "example.png"
+    body = {"filename": filename, "content_type": content_type, "size_bytes": len(data)}
     key = "asset_id"
     if round_id is not None:
         body["round_id"] = round_id
@@ -431,6 +435,109 @@ def test_online_purchase_preview_confirm_and_share_product_experience(product_se
     send(client, "GET", result, owner, expected=404)
     with _database() as db:
         assert db.get(BenefitBalance, balance).used_count == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "category", "reference_name", "result_name"),
+    [
+        ("黑白条纹针织", "精选上装", "striped-knit", "result"),
+        ("燕麦灰连帽卫衣", "潮流外套", "oat-hoodie", "oat-hoodie-result"),
+        ("薄荷绿轻薄开衫", "潮流外套", "mint-cardigan", "mint-cardigan-result"),
+        ("浅蓝阔腿牛仔裤", "下装裤裙", "wide-jeans", "wide-jeans-result"),
+        ("米白百褶短裙", "下装裤裙", "pleated-skirt", "pleated-skirt-result"),
+    ],
+)
+def test_mock_demo_images_use_the_normal_preview_and_confirmation_flow(
+    product_setup, monkeypatch, name, category, reference_name, result_name
+):
+    client, admin, owner, _, row, balance, _, product, _, draft, versions, _ = _round_setup(
+        product_setup
+    )
+    path = f"{EXPERIENCES}/mock-demo"
+    response = client.get(path)
+    assert response.status_code == 200
+    demo = response.json()
+    assert len(demo["products"]) == 5
+    assert {item["category"] for item in demo["products"]} == {"精选上装", "潮流外套", "下装裤裙"}
+    for field in ("product_name", "product_image_url", "result_image_url"):
+        assert demo[field] == demo["products"][0][field]
+    item = next(item for item in demo["products"] if item["product_name"] == name)
+    assert item["category"] == category
+    assert urlsplit(item["product_image_url"]).path == f"{path}/{reference_name}"
+    assert urlsplit(item["result_image_url"]).path == f"{path}/{result_name}"
+
+    def image(url):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert response.headers["content-type"] == OUTPUT_TYPE
+        return response.content
+
+    original = image(demo["person_image_url"])
+    reference = image(item["product_image_url"])
+    result = image(item["result_image_url"])
+    assert original != result
+    with _database() as db:
+        assert db.get(BenefitBalance, balance).used_count == 0
+
+    asset_id = _upload(
+        client,
+        admin,
+        f"{OPS}/product-images/upload-authorizations",
+        f"{OPS}/product-images",
+        reference,
+        content_type=OUTPUT_TYPE,
+    )
+    version = send(
+        client,
+        "POST",
+        versions,
+        admin,
+        {**draft, "images": [{"media_asset_id": asset_id, "is_cover": True}]},
+        expected=201,
+    )["product_version_id"]
+    send(client, "POST", f"{versions}/{version}/publish", admin)
+    photo = _upload(
+        client,
+        owner,
+        f"{EXPERIENCES}/photo-upload-authorizations",
+        f"{EXPERIENCES}/photos",
+        original,
+        round_id=row["round_id"],
+        content_type=OUTPUT_TYPE,
+    )
+    round_path = f"{EXPERIENCES}/rounds/{row['round_id']}"
+    preview = send(
+        client,
+        "POST",
+        f"{round_path}/previews",
+        owner,
+        {"photo_id": photo, "product_id": product, "product_version_id": version, "mode": "try_on"},
+        expected=202,
+        key=uuid4(),
+    )
+    _run_worker()
+    preview_id = preview["preview_id"]
+    preview = send(client, "GET", f"{round_path}/previews/{preview_id}", owner)
+    assert (preview["status"], preview["width_px"], preview["height_px"]) == ("succeeded", 540, 720)
+    assert client.get(preview["preview_url"]).status_code == 200
+    receipt = send(
+        client,
+        "POST",
+        f"{round_path}/confirm",
+        owner,
+        {"preview_id": preview_id},
+        expected=201,
+        key=uuid4(),
+    )
+    saved = send(client, "GET", f"{EXPERIENCES}/results/{receipt['result_id']}", owner)
+    assert client.get(saved["image"]["image_url"]).content == encode_jpeg(
+        decode_image(result, OUTPUT_TYPE)
+    )
+    assert receipt["remaining_benefit_count"] == 0
+
+    monkeypatch.setattr(get_settings(), "product_experience_provider", "disabled")
+    for url in (path, demo["person_image_url"], item["result_image_url"]):
+        assert client.get(url).status_code == 404
 
 
 def test_preview_limit_and_failure_return_the_reserved_slot(product_setup, monkeypatch):
