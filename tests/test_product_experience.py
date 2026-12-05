@@ -2,12 +2,16 @@
 
 from contextlib import contextmanager
 from datetime import timedelta
+from hashlib import sha256
 from io import BytesIO
+from json import dumps
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import pytest
+import oss2
 from fastapi import HTTPException
 from PIL import Image
 from pydantic import SecretStr
@@ -25,11 +29,20 @@ from app.models import (
     ProductExperiencePreview,
     ProductExperienceRound,
 )
-from app.services import aliyun_try_on, product_experience_worker
+from app.services import aliyun_try_on, object_storage_service, product_experience_worker
 from app.services.benefit_common import BenefitError
 from app.services.benefit_common import now_utc
 from app.services.object_storage_service import ObjectStorageService
-from app.services.product_media import OUTPUT_TYPE, decode_image, encode_jpeg
+from app.services.product_experience_demo import DEMO_PRODUCTS, demo_image_path, demo_object_key
+from app.services.product_media import (
+    OUTPUT_TYPE,
+    PERSON_UPLOAD_PREFIX,
+    PRODUCT_ORIGINAL_PREFIX,
+    decode_image,
+    encode_jpeg,
+)
+from app.workers import import_product_demo
+from app.workers.import_product_demo import import_demo_images
 from test_benefit_flows import OPS, USER, benefits, configure, send
 from test_user_relationships import RELATIONSHIPS, client, confirm_relationship
 
@@ -538,6 +551,201 @@ def test_mock_demo_images_use_the_normal_preview_and_confirmation_flow(
     monkeypatch.setattr(get_settings(), "product_experience_provider", "disabled")
     for url in (path, demo["person_image_url"], item["result_image_url"]):
         assert client.get(url).status_code == 404
+
+
+def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, monkeypatch):
+    client, admin, owner, _, row, balance, *_ = _round_setup(product_setup)
+    category = send(
+        client, "POST", f"{OPS}/product-categories", admin,
+        {"code": "oss-test", "name": "OSS"}, expected=201,
+    )["id"]
+    catalog = {}
+    for sample in DEMO_PRODUCTS:
+        product = send(
+            client, "POST", f"{OPS}/products", admin, {"code": sample.code}, expected=201,
+        )["id"]
+        reference = _upload(
+            client, admin, f"{OPS}/product-images/upload-authorizations",
+            f"{OPS}/product-images", demo_image_path(sample.reference).read_bytes(),
+            content_type=OUTPUT_TYPE,
+        )
+        versions = f"{OPS}/products/{product}/versions"
+        version = send(
+            client, "POST", versions, admin,
+            {
+                "category_id": category,
+                "name": sample.name,
+                "generation_modes": ["try_on"],
+                "images": [{"media_asset_id": reference, "is_cover": True}],
+            },
+            expected=201,
+        )["product_version_id"]
+        send(client, "POST", f"{versions}/{version}/publish", admin)
+        catalog[sample.code] = (product, version, reference)
+
+    cloud_objects = {}
+    writes = []
+    sdk_calls = []
+    target = {
+        "mode": "s3", "provider": "aliyun_oss", "upload_authorization": "sts",
+        "region": "cn-beijing", "bucket": "test-product",
+        "endpoint_url": "https://oss-cn-beijing.aliyuncs.com",
+        "access_key_id": "test-storage-id", "secret_access_key": "test-storage-secret",
+        "sts_endpoint": "sts.cn-beijing.aliyuncs.com", "sts_role_arn": "acs:ram::123:role/test",
+    }
+    hostname = "test-product.oss-cn-beijing.aliyuncs.com"
+
+    def object_key(url):
+        parts = urlsplit(url)
+        assert parts.scheme == "https" and parts.hostname == hostname
+        assert "x-oss-signature=" in parts.query
+        return unquote(parts.path).lstrip("/")
+
+    def oss_request(request, *, timeout):
+        key = object_key(request.full_url)
+        if request.get_method() == "PUT":
+            assert request.get_header("X-oss-forbid-overwrite") == "true"
+            assert key not in cloud_objects
+            cloud_objects[key] = request.data
+            writes.append(key)
+            return BytesIO()
+        if key not in cloud_objects:
+            raise HTTPError(request.full_url, 404, "missing", {}, BytesIO())
+        response = BytesIO(cloud_objects[key])
+        response.headers = {"Content-Type": OUTPUT_TYPE}
+        return response
+
+    monkeypatch.setattr(oss2.Bucket, "get_bucket_versioning", lambda self: SimpleNamespace(status=None))
+    monkeypatch.setattr(object_storage_service, "urlopen", oss_request)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "object_storage_v2_targets", SecretStr(dumps({"oss-test": target})))
+    monkeypatch.setattr(settings, "product_experience_storage_target", "oss-test")
+    monkeypatch.setattr(settings, "product_experience_demo_prefix", "demo/product-experience/v1")
+    storage = ObjectStorageService("http://testserver")
+
+    with _database() as db:
+        assert import_demo_images(db, storage, apply=False) == (11, 0)
+        assert writes == []
+        assert import_demo_images(db, storage, apply=True) == (11, 5)
+        assert import_demo_images(db, storage, apply=True) == (11, 0)
+    assert len(writes) == 11
+    manifest = client.get(f"{EXPERIENCES}/mock-demo").json()
+    assert object_key(manifest["person_image_url"]) == demo_object_key("person")
+    assert len(manifest["products"]) == 5
+    redirect = client.get(f"{EXPERIENCES}/mock-demo/result", follow_redirects=False)
+    assert redirect.status_code == 307
+    assert object_key(redirect.headers["Location"]) == demo_object_key("result")
+    for sample, item in zip(DEMO_PRODUCTS, manifest["products"], strict=True):
+        product, version, reference = catalog[sample.code]
+        assert object_key(item["product_image_url"]) == sample.reference_key
+        assert object_key(item["result_image_url"]) == demo_object_key(sample.result)
+        listed = send(client, "GET", f"/api/products/{product}", owner)
+        assert listed["product_version_id"] == version
+        assert object_key(listed["cover"]["image_url"]) == sample.reference_key
+        with _database() as db:
+            asset = db.get(MediaAsset, reference)
+            assert asset.origin_url == f"https://{hostname}/{sample.reference_key}"
+            assert asset.storage_target_code == "oss-test"
+
+    # [新增] 复用五个已发布版本，追加现成的 OSS 外套图，并验证重复登记。
+    jacket_key = import_product_demo.OSS_GARMENT_KEY
+    with Image.new("RGB", (800, 800), "gray") as garment:
+        cloud_objects[jacket_key] = encode_jpeg(garment)
+    monkeypatch.setattr(
+        import_product_demo, "OSS_GARMENT_DIGEST", sha256(cloud_objects[jacket_key]).hexdigest()
+    )
+    admin_id = next(iter(get_settings().benefit_bootstrap_admin_user_ids))
+    with _database() as db:
+        originals = import_product_demo.register_product_originals(db, storage, admin_id)
+        assert len(originals) == 6
+        assert [product_id for _, product_id, _ in originals[:5]] == [
+            product_id for product_id, _, _ in catalog.values()
+        ]
+        assert import_product_demo.register_product_originals(db, storage, admin_id) == originals
+    _, jacket_id, jacket_url = originals[-1]
+    assert jacket_key.startswith(f"{PRODUCT_ORIGINAL_PREFIX}/")
+    assert jacket_url == f"https://{hostname}/{jacket_key}"
+    jacket = send(client, "GET", f"/api/products/{jacket_id}", owner)
+    assert jacket["name"] == "灰色运动外套"
+    assert jacket["generation_modes"] == ["try_on"]
+    assert object_key(jacket["cover"]["image_url"]) == jacket_key
+    assert len(writes) == 11
+
+    sample = DEMO_PRODUCTS[1]
+    product, version, _ = catalog[sample.code]
+    original = demo_image_path("person").read_bytes()
+    authorization_path = f"{EXPERIENCES}/photo-upload-authorizations"
+    photo_body = {
+        "round_id": row["round_id"],
+        "filename": "person.jpg",
+        "content_type": OUTPUT_TYPE,
+        "size_bytes": len(original),
+    }
+    blocked = send(client, "POST", authorization_path, owner, photo_body, expected=503)
+    assert blocked["code"] == "photo_storage_not_private"
+    monkeypatch.setattr(settings, "product_experience_private_oss_uploads_enabled", True)
+    upload = send(
+        client, "POST", authorization_path, owner, photo_body,
+        expected=201,
+    )
+    key = object_key(upload["upload_url"])
+    assert key.startswith(f"{PERSON_UPLOAD_PREFIX}/")
+    assert upload["required_headers"] == {
+        "Content-Type": OUTPUT_TYPE,
+        "x-oss-forbid-overwrite": "true",
+        "x-oss-object-acl": "private",
+    }
+    cloud_objects[key] = original
+    photo = send(client, "POST", f"{EXPERIENCES}/photos/{upload['photo_id']}/complete", owner)
+    assert object_key(photo["image_url"]) == key
+    route = f"{EXPERIENCES}/rounds/{row['round_id']}/previews"
+    payload = {
+        "photo_id": photo["photo_id"], "product_id": product,
+        "product_version_id": version, "mode": "try_on",
+    }
+
+    class AidgeClient:
+        def __init__(self, config):
+            assert config.access_key_id == "test-aidge-id"
+
+        def ai_try_on(self, request):
+            sdk_calls.append(request.to_map())
+            return SimpleNamespace(body=SimpleNamespace(
+                success=True, request_id="cloud-test", data=SimpleNamespace(image_url="https://example.aliyuncs.com/result.jpg"),
+            ))
+
+    monkeypatch.setattr(aliyun_try_on, "Client", AidgeClient)
+    mock_job = send(client, "POST", route, owner, payload, expected=202, key=uuid4())
+    _run_worker()
+    assert sdk_calls == []
+    with _database() as db:
+        job = db.get(ProductExperiencePreview, mock_job["preview_id"])
+        output = db.get(MediaAsset, job.output_asset_id)
+        expected = encode_jpeg(decode_image(cloud_objects[demo_object_key(sample.result)], OUTPUT_TYPE))
+        assert cloud_objects[output.object_key] == expected
+        assert output.storage_target_code == "oss-test"
+        assert db.get(BenefitBalance, balance).used_count == 0
+
+    monkeypatch.setattr(settings, "product_experience_provider", "aliyun_aidge")
+    monkeypatch.setattr(settings, "product_experience_aliyun_access_key_id", "test-aidge-id")
+    monkeypatch.setattr(settings, "product_experience_aliyun_access_key_secret", SecretStr("test-aidge-secret"))
+    monkeypatch.setattr(aliyun_try_on, "_download_result", lambda *_: expected)
+    real_job = send(client, "POST", route, owner, payload, expected=202, key=uuid4())
+    _run_worker()
+    assert len(sdk_calls) == 1
+    assert object_key(sdk_calls[0]["ModelImageUrl"]) == key
+    assert object_key(sdk_calls[0]["ClothImageUrl"]) == sample.reference_key
+    ready = send(client, "GET", f"{route}/{real_job['preview_id']}", owner)
+    assert ready["status"] == "succeeded"
+    assert object_key(ready["preview_url"]) in cloud_objects
+    assert not object_key(ready["preview_url"]).startswith(f"{PERSON_UPLOAD_PREFIX}/")
+
+    with _database() as db, db.begin():
+        asset = db.get(MediaAsset, photo["photo_id"])
+        assert asset.purge_after - asset.uploaded_at == timedelta(days=7)
+        asset.purge_after = now_utc() - timedelta(seconds=1)
+    expired = send(client, "POST", route, owner, payload, expected=409, key=uuid4())
+    assert expired["code"] == "photo_expired"
 
 
 def test_preview_limit_and_failure_return_the_reserved_slot(product_setup, monkeypatch):

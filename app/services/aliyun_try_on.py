@@ -47,12 +47,30 @@ def _public_https_host(url: str) -> str | None:
 
 
 def is_configured(settings: Settings) -> bool:
+    if settings.product_experience_storage_target:
+        target = ObjectStorageService.configured_targets(settings).get(
+            settings.product_experience_storage_target, {}
+        )
+        storage_ready = (
+            target.get("mode") == "s3"
+            and target.get("provider") == "aliyun_oss"
+            and target.get("upload_authorization") == "sts"
+            and _public_https_host(target.get("endpoint_url", ""))
+            and target.get("bucket")
+            and target.get("access_key_id")
+            and target.get("secret_access_key")
+            and target.get("sts_role_arn")
+        )
+    else:
+        storage_ready = (
+            settings.object_storage_mode == "s3"
+            and _public_https_host(settings.object_storage_endpoint_url or "")
+            and settings.object_storage_bucket
+            and settings.object_storage_access_key_id
+            and settings.object_storage_secret_access_key.get_secret_value()
+        )
     return bool(
-        settings.object_storage_mode == "s3"
-        and _public_https_host(settings.object_storage_endpoint_url or "")
-        and settings.object_storage_bucket
-        and settings.object_storage_access_key_id
-        and settings.object_storage_secret_access_key.get_secret_value()
+        storage_ready
         and settings.product_experience_aliyun_endpoint.strip()
         and settings.product_experience_aliyun_access_key_id.strip()
         and settings.product_experience_aliyun_access_key_secret.get_secret_value().strip()

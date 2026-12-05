@@ -14,7 +14,13 @@ from app.models import MediaAsset, ProductExperiencePreview, ProductExperienceRo
 from app.services import aliyun_try_on
 from app.services.benefit_common import new_row, now_utc, utc
 from app.services.product_experience import close_round, round_status
-from app.services.product_experience_demo import demo_input_digests
+from app.services.product_experience_demo import (
+    DEMO_PERSON_DIGEST,
+    DEMO_PRODUCTS,
+    cloud_demo_storage,
+    demo_image_path,
+    demo_object_key,
+)
 from app.services.product_media import (
     CONFIRMED,
     GENERATED_IMAGE,
@@ -147,11 +153,17 @@ def _mock_images(photo, reference, storage, mode):
     # [新增] 两张输入均匹配演示文件时才使用预制试穿效果。
     # [删除-旧] 条纹针织是唯一能匹配的参考图，成图固定读取 result.jpg。
     # [修改] 匹配同一张人物照和指定商品参考图后，返回该商品的预制试穿效果。
-    if mode == "try_on":
-        person_digest, results = demo_input_digests()
-        demo_result = results.get(reference.content_sha256)
-        if photo.content_sha256 == person_digest and demo_result is not None:
-            with decode_image(demo_result.read_bytes(), OUTPUT_TYPE) as image:
+    if mode == "try_on" and photo.content_sha256 == DEMO_PERSON_DIGEST:
+        # [删除-旧] 匹配时直接读取本地 demo_result。
+        demo = next((item for item in DEMO_PRODUCTS if item.reference_digest == reference.content_sha256), None)
+        if demo is not None:
+            cloud = cloud_demo_storage(storage)
+            data = (
+                cloud.read_object(demo_object_key(demo.result), MAX_UPLOAD_BYTES, 30)
+                if cloud is not None
+                else demo_image_path(demo.result).read_bytes()
+            )
+            with decode_image(data, OUTPUT_TYPE) as image:
                 return _preview_and_output(image)
     person.thumbnail((1440, 1920), Image.Resampling.LANCZOS)
     product.thumbnail(
@@ -200,6 +212,7 @@ def _stage_objects(db, storage, claim, images):
                 storage_provider=storage.provider,
                 storage_region=storage.region,
                 bucket_name=storage.bucket,
+                storage_target_code=storage.target_code,
                 object_key=key,
                 content_type=OUTPUT_TYPE,
                 expected_size_bytes=len(data),
@@ -279,11 +292,12 @@ def run_next_preview(db, storage) -> bool:
             raise HTTPException(503, detail="处理提供方未配置")
         if any(len(data) > MAX_UPLOAD_BYTES for data, _ in images):
             raise HTTPException(422, detail="生成图超出处理上限")
-        staged = _stage_objects(db, storage, claim, images)
+        output_storage = storage.for_asset(photo) if photo.storage_target_code else storage
+        staged = _stage_objects(db, output_storage, claim, images)
         if staged is None:
             return True
         for (_, key), (data, _) in zip(staged, images, strict=True):
-            storage.write_generated_image(key, data, OUTPUT_TYPE)
+            output_storage.write_generated_image(key, data, OUTPUT_TYPE)
         _publish(db, claim, staged, images, provider_request_id)
     except HTTPException as exc:
         LOGGER.info("Product preview %s failed with status %s", claim[0], exc.status_code)
@@ -317,18 +331,20 @@ def cleanup_product_experiences(db, storage, *, limit=50) -> tuple[int, int]:
             .limit(limit)
             .with_for_update(skip_locked=True)
         ).all()
-        claimed = []
         for asset in assets:
             # 条件上传到期后才能删除，重复确认的去重记录继续持有原摘要。
             asset.is_del = asset.is_del or asset.upload_status != "failed"
             if asset.upload_status == "pending_upload":
                 asset.upload_status = "expired"
             asset.purge_after = now + timedelta(minutes=5)
-            claimed.append((asset.id, asset.object_key))
+        db.flush()
+        for asset in assets:
+            db.expunge(asset)
     deleted = 0
-    for asset_id, key in claimed:
+    for asset in assets:
+        asset_id = asset.id
         try:
-            storage.delete_object(key)
+            storage.for_asset(asset).delete_object(asset.object_key)
         except HTTPException:
             LOGGER.warning("Product image cleanup failed for asset %s", asset_id)
             continue

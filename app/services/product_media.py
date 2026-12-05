@@ -35,6 +35,17 @@ CONFIRMED = CONFIRMED_UPLOAD_STATES
 RUNNING = ("queued", "processing")
 OUTPUT_TYPE = "image/jpeg"
 MAX_IMAGE_PIXELS = 24_000_000
+# [新增] 商品原图和临时试穿照使用独立前缀，便于单独保留或清理。
+PRODUCT_ORIGINAL_PREFIX = "meike/eshop/default/product"
+PERSON_ORIGINAL_PREFIX = "meike/eshop/temp/try-on"
+PERSON_UPLOAD_PREFIX = f"{PERSON_ORIGINAL_PREFIX}/uploads"
+PERSON_RETENTION_DAYS = 7
+
+
+def product_storage(storage):
+    """只为产品目录和体验选择单独配置的存储目标。"""
+    target = get_settings().product_experience_storage_target
+    return storage.for_target(target or None)
 
 
 def decode_image(data: bytes, content_type: str) -> Image.Image:
@@ -67,7 +78,8 @@ def encode_jpeg(image: Image.Image) -> bytes:
 
 
 def read_verified_image(asset, storage) -> Image.Image:
-    data = storage.read_object(asset.object_key, MAX_UPLOAD_BYTES, 30)
+    # [删除-旧] data = storage.read_object(asset.object_key, MAX_UPLOAD_BYTES, 30)
+    data = storage.for_asset(asset).read_object(asset.object_key, MAX_UPLOAD_BYTES, 30)
     if hashlib.sha256(data).hexdigest() != asset.content_sha256:
         raise conflict("image_content_changed", "图片校验失败，请重新上传")
     return decode_image(data, asset.content_type)
@@ -78,7 +90,8 @@ def image_link(asset, storage) -> dict:
         raise missing()
     ttl = get_settings().object_storage_read_ttl_seconds
     return {
-        "image_url": storage.create_read_url(asset.object_key, ttl),
+        # [删除-旧] "image_url": storage.create_read_url(asset.object_key, ttl),
+        "image_url": storage.for_asset(asset).create_read_url(asset.object_key, ttl),
         "url_expires_at": now_utc() + timedelta(seconds=ttl),
         "width_px": asset.width_px,
         "height_px": asset.height_px,
@@ -97,6 +110,9 @@ def authorize_upload(
             raise conflict("benefit_expired", "体验轮次已过期")
     key = f"{namespace}/{ctx.actor_id}/{purpose}/{scope}{uuid4().hex}"
     filename = body.filename.replace("\\", "/").rsplit("/", 1)[-1]
+    upload_url, required_headers = storage.create_direct_upload(
+        key, body.content_type, ttl, body.size_bytes, private=purpose == PERSON_IMAGE
+    )
     row = new_row(
         MediaAsset,
         ctx.actor_id,
@@ -106,6 +122,7 @@ def authorize_upload(
         storage_provider=storage.provider,
         storage_region=storage.region,
         bucket_name=storage.bucket,
+        storage_target_code=storage.target_code,
         object_key=key,
         original_filename=filename,
         content_type=body.content_type,
@@ -118,11 +135,10 @@ def authorize_upload(
     ctx.db.flush()
     return {
         "asset_id" if purpose == PRODUCT_IMAGE else "photo_id": row.id,
-        "upload_url": storage.create_upload_url(
-            key, row.content_type, ttl, row.expected_size_bytes
-        ),
+        # [删除-旧] 统一使用默认对象存储的 PUT 签名和 If-None-Match。
+        "upload_url": upload_url,
         "url_expires_at": expires,
-        "required_headers": {"Content-Type": row.content_type, "If-None-Match": "*"},
+        "required_headers": required_headers,
     }
 
 
@@ -142,17 +158,24 @@ def owned_image(ctx, asset_id: int, purpose: str, *, lock: bool = False):
 
 
 def _dedup_image(ctx, row, digest: str, size: int):
-    return ctx.db.scalar(
-        select(MediaAsset).where(
-            MediaAsset.id != row.id,
-            MediaAsset.purpose == row.purpose,
-            MediaAsset.uploaded_by_user_id == ctx.actor_id,
-            MediaAsset.is_del.is_(False),
-            MediaAsset.upload_status.in_(CONFIRMED),
-            MediaAsset.content_sha256 == digest,
-            MediaAsset.size_bytes == size,
-        )
+    query = select(MediaAsset).where(
+        MediaAsset.id != row.id,
+        MediaAsset.purpose == row.purpose,
+        MediaAsset.uploaded_by_user_id == ctx.actor_id,
+        MediaAsset.storage_target_code == row.storage_target_code,
+        MediaAsset.storage_provider == row.storage_provider,
+        MediaAsset.storage_region == row.storage_region,
+        MediaAsset.bucket_name == row.bucket_name,
+        MediaAsset.is_del.is_(False),
+        MediaAsset.upload_status.in_(CONFIRMED),
+        MediaAsset.content_sha256 == digest,
+        MediaAsset.size_bytes == size,
     )
+    if row.purpose == PERSON_IMAGE and row.object_key.startswith(f"{PERSON_UPLOAD_PREFIX}/"):
+        # 同一轮复用原照，避免返回旧目录或临近过期的照片。
+        scope, _, _ = row.object_key.rpartition("/")
+        query = query.where(MediaAsset.object_key.startswith(f"{scope}/", autoescape=True))
+    return ctx.db.scalar(query)
 
 
 def _completion(ctx, row, storage, sequence_key):
@@ -194,7 +217,8 @@ def complete_upload(ctx, asset_id: int, purpose: str, storage, *, include_link=T
     #     raise conflict("image_content_changed", "图片在确认期间变化，请重新上传")
     # width, height = decode_image(data, content_type).size
         # [修改] 产品和伙伴图片沿用严格 MIME 比较和二次读取校验。
-        verification = UploadVerification.from_asset(storage, row)
+        # [删除-旧] verification = UploadVerification.from_asset(storage, row)
+        verification = UploadVerification.from_asset(storage.for_asset(row), row)
     # 对象通过不可覆盖的签名上传，网络和图片解码在事务外执行。
     size, mime, digest, _ = verification.inspect()
     if not verification.matches_object(size, mime) or not verification.matches_digest(digest):
@@ -216,6 +240,10 @@ def complete_upload(ctx, asset_id: int, purpose: str, storage, *, include_link=T
         row.width_px, row.height_px = width, height
         if canonical is None:
             row.upload_status, row.uploaded_at, row.purge_after = "uploaded", now_utc(), None
+            if purpose == PRODUCT_IMAGE:
+                row.origin_url = verification.storage.origin_url(row.object_key)
+            elif purpose == PERSON_IMAGE and row.object_key.startswith(f"{PERSON_UPLOAD_PREFIX}/"):
+                row.purge_after = row.uploaded_at + timedelta(days=PERSON_RETENTION_DAYS)
             canonical = row
         else:
             row.upload_status = "failed"

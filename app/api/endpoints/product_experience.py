@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 
 from app.api.dependencies import PaginateOnly
 from app.api.endpoints.benefits import BenefitRoute, Context, Key, Page, Storage, require_benefits
@@ -46,9 +46,16 @@ from app.schemas.product_experience import (
     VersionSort,
 )
 from app.services.product_catalog import ProductCatalogService
+from app.core.config import get_settings
 from app.services.benefit_common import missing
 from app.services.product_experience import ProductExperienceService, available_provider
-from app.services.product_experience_demo import DEMO_PRODUCTS, DemoImage, demo_image_path
+from app.services.product_experience_demo import (
+    DEMO_PRODUCTS,
+    DemoImage,
+    cloud_demo_storage,
+    demo_image_path,
+    demo_object_key,
+)
 from app.services.product_experience_results import ProductResultService
 from app.services.product_media import PERSON_IMAGE, complete_upload, delete_photo
 
@@ -90,17 +97,26 @@ def get_product(ctx: Context, storage: Storage, product_id: Id):
     tags=["产品体验"],
     response_model=ProductDemoView,
 )
-def get_product_experience_demo(request: Request, response: Response):
+def get_product_experience_demo(request: Request, response: Response, storage: Storage):
     if available_provider() != "mock":
         raise missing()
     response.headers["Cache-Control"] = "no-store"
     image_endpoint = "get_product_experience_demo_image"
+    cloud = cloud_demo_storage(storage)
+
+    def image_url(image: DemoImage) -> str:
+        if cloud is not None:
+            return cloud.create_read_url(
+                demo_object_key(image), get_settings().object_storage_read_ttl_seconds
+            )
+        return str(request.url_for(image_endpoint, image=image))
+
     products = [
         ProductDemoItemView(
             product_name=product.name,
             category=product.category,
-            product_image_url=str(request.url_for(image_endpoint, image=product.reference)),
-            result_image_url=str(request.url_for(image_endpoint, image=product.result)),
+            product_image_url=image_url(product.reference),
+            result_image_url=image_url(product.result),
         )
         for product in DEMO_PRODUCTS
     ]
@@ -108,7 +124,7 @@ def get_product_experience_demo(request: Request, response: Response):
     first = products[0]
     return ProductDemoView(
         product_name=first.product_name,
-        person_image_url=str(request.url_for(image_endpoint, image="person")),
+        person_image_url=image_url("person"),
         product_image_url=first.product_image_url,
         result_image_url=first.result_image_url,
         products=products,
@@ -119,11 +135,18 @@ def get_product_experience_demo(request: Request, response: Response):
     "/product-experiences/mock-demo/{image}",
     tags=["产品体验"],
     response_class=FileResponse,
-    responses={200: {"content": {"image/jpeg": {}}}},
+    responses={
+        200: {"content": {"image/jpeg": {}}},
+        307: {"description": "云端演示图片的限时 OSS 地址"},
+    },
 )
-def get_product_experience_demo_image(image: DemoImage):
+def get_product_experience_demo_image(image: DemoImage, storage: Storage):
     if available_provider() != "mock":
         raise missing()
+    cloud = cloud_demo_storage(storage)
+    if cloud is not None:
+        url = cloud.create_read_url(demo_object_key(image), get_settings().object_storage_read_ttl_seconds)
+        return RedirectResponse(url, headers={"Cache-Control": "no-store"})
     return FileResponse(
         demo_image_path(image),
         media_type="image/jpeg",

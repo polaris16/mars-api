@@ -20,9 +20,11 @@ from app.services.benefit_common import (
 from app.services.product_media import (
     CONFIRMED,
     PRODUCT_IMAGE,
+    PRODUCT_ORIGINAL_PREFIX,
     authorize_upload,
     complete_upload,
     image_link,
+    product_storage,
 )
 
 CATEGORY_FIELDS = "id code name sort_order is_enabled"
@@ -325,7 +327,9 @@ class ProductCatalogService:
     def image_authorization(self, ctx, storage, body):
         with ctx.db.begin():
             ctx.require_platform("admin", "ops")
-            return authorize_upload(ctx, storage, body, PRODUCT_IMAGE)
+            return authorize_upload(
+                ctx, product_storage(storage), body, PRODUCT_IMAGE, namespace=PRODUCT_ORIGINAL_PREFIX
+            )
 
     def image_completion(self, ctx, storage, asset_id):
         with ctx.db.begin():

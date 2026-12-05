@@ -42,10 +42,12 @@ from app.services.product_media import (
     CONFIRMED,
     GENERATED_IMAGE,
     PERSON_IMAGE,
+    PERSON_UPLOAD_PREFIX,
     RUNNING,
     authorize_upload,
     image_link,
     owned_image,
+    product_storage,
 )
 
 
@@ -259,7 +261,21 @@ class ProductExperienceService:
             now = now_utc()
             require_open(row, now)
             require_quota(*balance_for(ctx, row.balance_id), now)
-            return authorize_upload(ctx, storage, body, PERSON_IMAGE, round_row=row)
+            target = product_storage(storage)
+            if target.sts is None:
+                return authorize_upload(ctx, target, body, PERSON_IMAGE, round_row=row)
+            if not get_settings().product_experience_private_oss_uploads_enabled:
+                raise BenefitError(503, "photo_storage_not_private", "人物原照存储尚未启用私有上传")
+            # [修改] 临时原照按用户和轮次归档，方便过期清理和轮内复用。
+            return authorize_upload(
+                ctx,
+                target,
+                body,
+                PERSON_IMAGE,
+                round_row=row,
+                namespace=PERSON_UPLOAD_PREFIX,
+                scope=f"{row.id}/",
+            )
 
     def submit(self, ctx, round_id, idem, body):
         values = body.model_dump()
@@ -292,6 +308,12 @@ class ProductExperienceService:
             photo = owned_image(ctx, body.photo_id, PERSON_IMAGE, lock=True)
             if photo.upload_status not in CONFIRMED:
                 raise conflict("photo_not_ready", "请先确认人物照片上传")
+            if (
+                photo.object_key.startswith(f"{PERSON_UPLOAD_PREFIX}/")
+                and photo.purge_after is not None
+                and utc(photo.purge_after) <= now
+            ):
+                raise conflict("photo_expired", "人物原图已过期，请重新上传")
             version = ctx.db.scalar(
                 public_products().where(ProductVersion.product_id == body.product_id)
             )

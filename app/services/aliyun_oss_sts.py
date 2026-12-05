@@ -116,8 +116,20 @@ class AliyunOssSts:
             connect_timeout=10,
         )
 
-    def sign_url(self, method: str, key: str, ttl: int) -> str:
-        return self._bucket().sign_url(method, key, ttl, slash_safe=True)
+    def sign_url(self, method: str, key: str, ttl: int, headers: dict | None = None) -> str:
+        # 原生 V4 默认签 x-oss-* 头，直传同时将 MIME 类型加入签名。
+        bucket = self._bucket()
+        if headers is None:
+            return bucket.sign_url(method, key, ttl, slash_safe=True)
+        return bucket.sign_url(method, key, ttl, headers=headers, slash_safe=True)
+
+    def require_no_versioning(self) -> None:
+        try:
+            status = self._bucket().get_bucket_versioning().status
+        except (oss2.exceptions.OssError, OSError):
+            raise HTTPException(502, "无法核对 OSS Bucket 版本控制状态") from None
+        if status:
+            raise HTTPException(503, "禁止覆盖的 OSS 上传需要未启用版本控制的 Bucket")
 
     def matches_receipt(self, key: str, url: str) -> bool:
         try:

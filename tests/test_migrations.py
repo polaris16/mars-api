@@ -13,6 +13,22 @@ from sqlalchemy import Column, Integer, MetaData, Table, create_engine, inspect
 from app.models import Base
 
 
+def test_media_origin_url_revision_adds_stable_location_without_backfill():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261204_02:20261205_01", sql=True)
+    sql = output.getvalue()
+    assert "ALTER TABLE t_media_asset ADD COLUMN origin_url VARCHAR(2048)" in sql
+    comment = Base.metadata.tables["t_media_asset"].c.origin_url.comment
+    assert f"COMMENT ON COLUMN t_media_asset.origin_url IS '{comment}'" in sql
+    assert "UPDATE t_media_asset" not in sql
+    output.seek(0)
+    output.truncate(0)
+    command.downgrade(config, "20261205_01:20261204_02", sql=True)
+    assert "ALTER TABLE t_media_asset DROP COLUMN origin_url" in output.getvalue()
+
+
 def test_wish_revision_creates_all_tables_and_preserves_existing_history():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     output = StringIO()

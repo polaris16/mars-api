@@ -85,8 +85,8 @@ class ObjectStorageService:
 
     # [新增] 对象按已保存的目标定位，启停只影响新授权。
     @staticmethod
-    def configured_targets() -> dict:
-        settings = get_settings()
+    def configured_targets(settings: Settings | None = None) -> dict:
+        settings = settings or get_settings()
         try:
             targets = json.loads(settings.object_storage_v2_targets.get_secret_value())
             if isinstance(targets, dict) and settings.object_storage_v2_aliyun_target_code:
@@ -486,6 +486,28 @@ class ObjectStorageService:
             return f"{self.public_base_url}/api/mock-storage/download/{token}"
         return self._presign("GET", key, expires_in)
 
+    def origin_url(self, key: str) -> str | None:
+        if self.sts is None:
+            return None
+        parts = urlsplit(self.create_read_url(key, 60))
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+    def create_direct_upload(
+        self, key: str, content_type: str, expires_in: int, max_bytes: int, *, private: bool = False
+    ) -> tuple[str, dict[str, str]]:
+        """签发直接写入正式对象的 URL，和 V2 的 STS 暂存流程独立。"""
+        if self.sts is not None:
+            self.sts.require_no_versioning()
+            headers = {"Content-Type": content_type, "x-oss-forbid-overwrite": "true"}
+            if private:
+                # 人像必须为私有对象，即使 Bucket 默认允许公开读取。
+                headers["x-oss-object-acl"] = "private"
+            return self.sts.sign_url("PUT", key, expires_in, headers=headers), headers
+        return self.create_upload_url(key, content_type, expires_in, max_bytes), {
+            "Content-Type": content_type,
+            "If-None-Match": "*",
+        }
+
     # Worker 将已生成的成图写入后端分配的不可覆盖对象键。
     def write_generated_image(self, key: str, data: bytes, content_type: str) -> None:
         try:
@@ -498,12 +520,13 @@ class ObjectStorageService:
                     json.dumps({"content_type": content_type}), encoding="utf-8"
                 )
                 return
-            request = Request(
-                self._presign("PUT", key, 120, content_type),
-                data=data,
-                method="PUT",
-                headers={"Content-Type": content_type, "If-None-Match": "*"},
-            )
+            if self.sts is not None:
+                headers = {"Content-Type": content_type, "x-oss-forbid-overwrite": "true"}
+                url = self.sts.sign_url("PUT", key, 120, headers=headers)
+            else:
+                headers = {"Content-Type": content_type, "If-None-Match": "*"}
+                url = self._presign("PUT", key, 120, content_type)
+            request = Request(url, data=data, method="PUT", headers=headers)
             with urlopen(request, timeout=30):
                 pass
         except (URLError, OSError) as exc:

@@ -137,6 +137,7 @@ class MediaAsset(Base):
     bucket_name = Column(String(63), nullable=False, comment="对象存储Bucket")
     object_key = Column(String(512), nullable=False, comment="对象存储唯一对象键")
     storage_target_code = Column(String(40), comment="多地域上传所选存储目标编码，旧素材为空")
+    origin_url = Column(String(2048), comment="OSS 的 HTTPS 源站地址，不含查询参数、签名或凭证")
     original_filename = Column(String(255), nullable=True, comment="客户端原始文件名")
     content_type = Column(String(100), nullable=False, comment="文件MIME类型")
     expected_size_bytes = Column(BigInteger, nullable=False, comment="上传前声明文件大小")

@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     # Mock 用于产品体验联调，正式环境默认关闭生成。
     # [删除-旧] product_experience_provider: Literal["disabled", "mock"] = "disabled"
     product_experience_provider: Literal["disabled", "mock", "aliyun_aidge"] = "disabled"
+    product_experience_storage_target: str = ""
+    product_experience_private_oss_uploads_enabled: bool = False
+    product_experience_demo_prefix: str = Field(
+        default="", pattern=r"^(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?$"
+    )
     product_experience_aliyun_endpoint: str = "aidge.cn-beijing.aliyuncs.com"
     product_experience_aliyun_access_key_id: str = ""
     product_experience_aliyun_access_key_secret: SecretStr = SecretStr("")
