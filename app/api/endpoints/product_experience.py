@@ -2,7 +2,8 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import FileResponse
 
 from app.api.dependencies import PaginateOnly
 from app.api.endpoints.benefits import BenefitRoute, Context, Key, Page, Storage, require_benefits
@@ -31,6 +32,8 @@ from app.schemas.product_experience import (
     ProductAdminView,
     ProductCard,
     ProductCreate,
+    ProductDemoItemView,
+    ProductDemoView,
     ProductVersionInput,
     ProductVersionView,
     ResultCard,
@@ -43,7 +46,9 @@ from app.schemas.product_experience import (
     VersionSort,
 )
 from app.services.product_catalog import ProductCatalogService
-from app.services.product_experience import ProductExperienceService
+from app.services.benefit_common import missing
+from app.services.product_experience import ProductExperienceService, available_provider
+from app.services.product_experience_demo import DEMO_PRODUCTS, DemoImage, demo_image_path
 from app.services.product_experience_results import ProductResultService
 from app.services.product_media import PERSON_IMAGE, complete_upload, delete_photo
 
@@ -77,6 +82,53 @@ def list_products(
 @router.get("/products/{product_id}", tags=["产品目录"], response_model=ProductVersionView)
 def get_product(ctx: Context, storage: Storage, product_id: Id):
     return catalog.detail(ctx, storage, product_id)
+
+
+# [新增] 固定的公开演示素材随 Mock 启用，打开对照图不消耗权益。
+@router.get(
+    "/product-experiences/mock-demo",
+    tags=["产品体验"],
+    response_model=ProductDemoView,
+)
+def get_product_experience_demo(request: Request, response: Response):
+    if available_provider() != "mock":
+        raise missing()
+    response.headers["Cache-Control"] = "no-store"
+    image_endpoint = "get_product_experience_demo_image"
+    products = [
+        ProductDemoItemView(
+            product_name=product.name,
+            category=product.category,
+            product_image_url=str(request.url_for(image_endpoint, image=product.reference)),
+            result_image_url=str(request.url_for(image_endpoint, image=product.result)),
+        )
+        for product in DEMO_PRODUCTS
+    ]
+    # [修改] 顶层字段沿用首款演示，兼容只读取单件商品的 App。
+    first = products[0]
+    return ProductDemoView(
+        product_name=first.product_name,
+        person_image_url=str(request.url_for(image_endpoint, image="person")),
+        product_image_url=first.product_image_url,
+        result_image_url=first.result_image_url,
+        products=products,
+    )
+
+
+@router.get(
+    "/product-experiences/mock-demo/{image}",
+    tags=["产品体验"],
+    response_class=FileResponse,
+    responses={200: {"content": {"image/jpeg": {}}}},
+)
+def get_product_experience_demo_image(image: DemoImage):
+    if available_provider() != "mock":
+        raise missing()
+    return FileResponse(
+        demo_image_path(image),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post(

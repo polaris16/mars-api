@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
+from app.core.config import get_settings
 
 from app.models import MemoryDraftVersion, MemoryElement, MemoryFragment, MemorySession, MemorySourceRevision
 from app.schemas.memory_processing import NarrationInput, TextRange, TranscriptSegment
@@ -76,11 +77,15 @@ def active_draft(db: Session, source_id: int) -> MemoryDraftVersion | None:
 def retire_elements(db: Session, fragment_id: int, owner_id: int) -> None:
     """当前结果失效，旧元素和确认记录继续用于审计与重跑比对。"""
     # 与核验 Worker 共用所有者锁，先锁所有者再更新元素。
-    memory = db.execute(select(MemorySession.id, MemorySession.owner_user_id).join(
+    memory = db.execute(select(MemorySession.id, MemorySession.owner_user_id, MemoryFragment.source_type).join(
         MemoryFragment, MemoryFragment.session_id == MemorySession.id,
     ).where(MemoryFragment.id == fragment_id)).one_or_none()
     if memory is not None:
         lock_owner(db, memory.owner_user_id)
+        if memory.source_type == "audio" and get_settings().ai_wish_enabled:
+            from app.services import wish_processing
+
+            wish_processing.refresh(db, wish_processing.retire(db, [fragment_id]))
     db.execute(
         update(MemoryElement)
         .where(MemoryElement.source_fragment_id == fragment_id, MemoryElement.is_del.is_(False))

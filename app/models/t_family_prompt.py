@@ -53,10 +53,11 @@ class FamilyPrompt(AuditFields, Base):
             "AND shared_fragment_ids IS NOT NULL AND status IN ('sent', 'withdrawn'))",
             name="ck_family_prompt_completion",
         ),
-        CheckConstraint(
-            "shared_fragment_ids IS NULL OR cardinality(shared_fragment_ids) > 0",
-            name="ck_family_prompt_shared_fragments",
-        ).ddl_if(dialect="postgresql"),
+        # [删除-旧] 完成快照曾要求非空。只录了隐私内容时保留空快照。
+        # CheckConstraint(
+        #     "shared_fragment_ids IS NULL OR cardinality(shared_fragment_ids) > 0",
+        #     name="ck_family_prompt_shared_fragments",
+        # ).ddl_if(dialect="postgresql"),
         Index(
             "idx_family_prompt_recipient_feed",
             "recipient_user_id",

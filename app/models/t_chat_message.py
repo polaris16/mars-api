@@ -26,6 +26,7 @@ class ChatMessage(AuditFields, Base):
             ondelete="RESTRICT",
         ),
         UniqueConstraint("conversation_id", "sequence_no", name="uq_chat_message_sequence"),
+        UniqueConstraint("wish_achievement_share_id", name="uq_chat_message_wish_share"),
         UniqueConstraint(
             "conversation_id", "sender_user_id", "client_message_id", name="uq_chat_message_request"
         ),
@@ -33,8 +34,13 @@ class ChatMessage(AuditFields, Base):
         CheckConstraint(
             "(message_type = 'text' AND body_text IS NOT NULL AND "
             "char_length(body_text) BETWEEN 1 AND 2000 AND btrim(body_text) <> '' "
-            "AND partner_id IS NULL) OR "
-            "(message_type = 'partner_card' AND body_text IS NULL AND partner_id IS NOT NULL)",
+            # [删除-旧] "AND partner_id IS NULL) OR "
+            # [删除-旧] "(message_type = 'partner_card' AND body_text IS NULL AND partner_id IS NOT NULL)",
+            "AND partner_id IS NULL AND wish_achievement_share_id IS NULL) OR "
+            "(message_type = 'partner_card' AND body_text IS NULL AND partner_id IS NOT NULL "
+            "AND wish_achievement_share_id IS NULL) OR "
+            "(message_type = 'wish_achievement_card' AND body_text IS NULL AND partner_id IS NULL "
+            "AND wish_achievement_share_id IS NOT NULL)",
             name="ck_chat_message_content",
         ),
         Index(
@@ -49,11 +55,17 @@ class ChatMessage(AuditFields, Base):
     sender_user_id = Column(BigInteger, nullable=False, comment="发送者账号 ID")
     client_message_id = Column(Uuid, nullable=False, comment="客户端发送及重试标识")
     message_type = Column(
-        String(30), nullable=False, comment="内容类型：text 文字、partner_card 青年伙伴卡片"
+        String(30), nullable=False,
+        comment="内容类型：text 文字、partner_card 青年伙伴卡片、wish_achievement_card 心愿成果卡",
     )
     body_text = Column(Text, comment="文字消息正文")
     partner_id = Column(
         BigInteger,
         ForeignKey("t_youth_partner_profile.id", ondelete="RESTRICT"),
         comment="分享卡片所引用的青年伙伴资料 ID",
+    )
+    wish_achievement_share_id = Column(
+        BigInteger, ForeignKey("t_memory_wish_achievement_share.id", name="fk_chat_message_wish_share",
+                               ondelete="RESTRICT"),
+        comment="心愿照片成就卡分享授权 ID",
     )

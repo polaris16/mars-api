@@ -16,7 +16,8 @@ from app.models import (
     # [删除-旧] UserRelationship,
     YouthPartnerProfile,
 )
-from app.schemas.chat import TextMessageInput
+from app.schemas.chat import PartnerCardInput, TextMessageInput, WishAchievementCardInput
+from app.services import wish_cards
 from app.services.benefit_common import (
     BenefitError,
     conflict,
@@ -169,7 +170,7 @@ def _card_names(db, ids):
     )
 
 
-def _message_view(row, names, *, summary=False):
+def _message_view(row, names, *, summary=False, ctx=None):
     card = None
     if row.message_type == "partner_card":
         name = names.get(row.partner_id)
@@ -178,7 +179,7 @@ def _message_view(row, names, *, summary=False):
             "partner_id": row.partner_id if name is not None else None,
             "display_name": name,
         }
-    return {
+    view = {
         "id": row.id,
         "sequence_no": row.sequence_no,
         "type": row.message_type,
@@ -188,12 +189,18 @@ def _message_view(row, names, *, summary=False):
         "text": row.body_text[:120] if summary and row.body_text is not None else row.body_text,
         "partner_card": card,
     }
+    if row.message_type == "wish_achievement_card":
+        view["wish_achievement_card"] = wish_cards.preview(
+            ctx.db, row.wish_achievement_share_id, ctx.actor_id,
+        )
+    return view
 
 
 def send_message(ctx, conversation_id, body):
-    text, partner_id = (
-        (body.text, None) if isinstance(body, TextMessageInput) else (None, body.partner_id)
-    )
+    # [删除-旧] text, partner_id = ((body.text, None) if isinstance(body, TextMessageInput) else (None, body.partner_id))
+    text = body.text if isinstance(body, TextMessageInput) else None
+    partner_id = body.partner_id if isinstance(body, PartnerCardInput) else None
+    wish_card = isinstance(body, WishAchievementCardInput)
     message = ChatMessage
     with ctx.db.begin():
         original, _ = _conversation(ctx, conversation_id)
@@ -218,15 +225,18 @@ def send_message(ctx, conversation_id, body):
                 body.type,
                 text,
                 partner_id,
-            ):
+            ) or (wish_card and not wish_cards.matches_message(ctx.db, previous.wish_achievement_share_id, body)):
                 raise conflict("chat_message_id_conflict", "该消息标识已用于其他内容")
             names = _card_names(ctx.db, {partner_id}) if authorized and partner_id else {}
-            return _message_view(previous, names), False
+            return _message_view(previous, names, ctx=ctx), False
         if not authorized:
             raise conflict("chat_read_only", "好友关系已失效，仍可查看历史消息")
         names = _card_names(ctx.db, {partner_id}) if partner_id else {}
         if partner_id is not None and partner_id not in names:
             raise missing()
+        wish_share = wish_cards.share_card(
+            ctx.db, ctx.actor_id, peer_id, row.relationship_pair_id, body,
+        ) if wish_card else None
         now = now_utc()
         if row.last_message_at is not None:
             now = max(now, utc(row.last_message_at))
@@ -243,11 +253,12 @@ def send_message(ctx, conversation_id, body):
             message_type=body.type,
             body_text=text,
             partner_id=partner_id,
+            wish_achievement_share_id=wish_share,
             created_at=now,
         )
         ctx.db.add(saved)
         flush_unique(ctx.db)
-        return _message_view(saved, names), True
+        return _message_view(saved, names, ctx=ctx), True
 
 
 def list_messages(ctx, conversation_id, before, after, limit):
@@ -276,7 +287,7 @@ def list_messages(ctx, conversation_id, before, after, limit):
             else {}
         )
         return {
-            "items": [_message_view(row, names) for row in page],
+            "items": [_message_view(row, names, ctx=ctx) for row in page],
             "has_more": len(rows) > limit,
             "can_send": allowed,
         }
@@ -424,7 +435,7 @@ def list_conversations(ctx, cursor, limit):
                     "conversation_id": row.id,
                     "kind": row.kind,
                     "peer": {"id": peer_id, "display_name": name, "avatar_url": avatar},
-                    "last_message": _message_view(latest, names if allowed else {}, summary=True)
+                    "last_message": _message_view(latest, names if allowed else {}, summary=True, ctx=ctx)
                     if latest
                     else None,
                     "last_message_at": utc(row.last_message_at),

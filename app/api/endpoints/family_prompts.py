@@ -18,6 +18,7 @@ from app.schemas.family_prompt import (
     PermissionCreate,
     PermissionView,
     PromptCompletedView,
+    PromptInterviewView,
     PromptMediaCompleteView,
     PromptStartView,
     PromptStoryView,
@@ -143,6 +144,13 @@ def start_recording(prompt_id: Id, user: CurrentUser, db: Db, response: Response
              response_model_exclude_unset=True)
 def complete_story(prompt_id: Id, user: CurrentUser, db: Db, body: FamilyInterviewOptions | None = None):
     return service.complete_story(db, actor(user), prompt_id, body)
+
+
+# [新增] 接收者重开已完成点题时读取独立的追问状态。
+@router.get(P + "/{prompt_id}/interview", response_model=PromptInterviewView)
+def read_prompt_interview(prompt_id: Id, user: CurrentUser, db: Db, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return service.read_interview_state(db, actor(user), prompt_id)
 
 
 @router.get(P + "/{prompt_id}/story", response_model=PromptStoryView)

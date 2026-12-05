@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from app.schemas.attachment_upload import AttachmentUploadItem
 from app.schemas.memory import PG_BIGINT_MAX
+from app.schemas.memory_interview import InterviewJobView
 from app.schemas.regional_upload import Region, UploadReceipt
 
 Id = Annotated[int, Field(gt=0, le=PG_BIGINT_MAX)]
@@ -99,6 +100,17 @@ class PromptStartView(BaseModel):
     recording_status: RecordingStatus
 
 
+# [新增] AI 追问状态独立于点题是否完成。
+class PromptInterviewView(BaseModel):
+    status: Literal[
+        "not_started", "not_requested", "no_eligible_recording", "disabled",
+        "queued", "processing", "question_ready", "no_question", "failed", "cancelled",
+    ]
+    can_retry: bool
+    error_code: str | None = None
+    job: InterviewJobView | None = None
+
+
 class PromptCompletedView(BaseModel):
     id: int
     recording_status: Literal["completed"]
@@ -107,6 +119,7 @@ class PromptCompletedView(BaseModel):
     # [新增] 老版本完成响应省略这些字段。
     interview_job_id: int | None = None
     interview_error_code: str | None = None
+    interview: PromptInterviewView | None = None
 
 
 class SharedRecordingView(BaseModel):

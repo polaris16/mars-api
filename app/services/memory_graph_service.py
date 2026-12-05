@@ -40,8 +40,10 @@ class MemoryGraphService:
                 raise HTTPException(401, "用户不存在或已停用")
             if session_id is None:
                 return memoir_view(db, user.id, locate_records(current_records(db, user.id)))
-            memory, _ = MemoryService()._session_access(db, user.id, session_id)
-            records = current_records(db, memory.owner_user_id, session_id=session_id)
+            memory, role = MemoryService()._session_access(db, user.id, session_id)
+            # [新增] 先裁剪记录再重建会话图谱，避免私有事实改变共享图谱。
+            records = current_records(db, memory.owner_user_id, session_id=session_id,
+                                      include_private=role == "owner")
             return session_view(db, session_id, locate_records(records))
 
     @staticmethod

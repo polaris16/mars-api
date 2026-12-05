@@ -180,10 +180,16 @@ class FragmentCreate(NarrationInput):
     transcript_raw: str | None = None
     recorded_at: datetime | None = None
     allow_external_processing: StrictBool = False
+    is_private: StrictBool = False  # [新增] 单段录音隐私，由新版 App 明确提交。
+    allow_external_wish_analysis: StrictBool = False
     transcript_segments: list[TranscriptSegment] = Field(default_factory=list, max_length=10_000)
 
     @model_validator(mode="after")
     def validate_source(self):
+        if self.allow_external_wish_analysis and self.source_type != "audio":
+            raise ValueError("外部心愿分析授权仅用于音频")
+        if self.is_private and self.source_type != "audio":
+            raise ValueError("仅录音片段可设置为隐私")
         if self.source_origin == "app_asr" and (
             self.source_type != "text" or not (self.content_text and self.content_text.strip())
             or self.source_asset_id is not None or self.transcript_raw is not None
@@ -273,6 +279,7 @@ class FragmentResponse(BaseModel):
     sequence_no: int
     contributor_id: int
     source_type: Literal["text", "audio", "video"]
+    is_private: bool = False
     source_asset: MediaAssetResponse | None = None
     content_text: str | None = None
     transcript_raw: str | None

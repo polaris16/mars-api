@@ -11,6 +11,7 @@ from app.services.memory_extraction_service import MemoryExtractionService
 from app.services.memory_interview_service import GENERATE, SUMMARIZE
 from app.services.memory_interview_worker import MemoryInterviewWorker
 from app.services.memory_pipeline import MemoryPipelineService
+from app.services.wish_processing import WishWorker
 
 
 def main() -> None:
@@ -22,6 +23,7 @@ def main() -> None:
     service = MemoryExtractionService()
     pipeline = MemoryPipelineService(service.settings)
     interview = MemoryInterviewWorker(service.settings)
+    wishes = WishWorker(service.settings)
     if not (service.model.available or pipeline.asr.available):
         parser.exit(2, "The AI text and ASR providers are unavailable.\n")
     while True:
@@ -35,6 +37,7 @@ def main() -> None:
                     lambda: interview.run(db, SUMMARIZE),
                     lambda: interview.run(db, GENERATE),
                     lambda: service.run(db),
+                    lambda: wishes.run(db),
                 ):
                     processed = execute() or processed
                     if processed and args.once:

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_serializer, model_validator
 
 from app.schemas.memory_extraction import Id, MemoryElementResponse
 
@@ -164,7 +164,16 @@ class ExtractionStageStatus(StageStatus):
     fallback_element_id: int | None = None
 
 
+class WishAnalysisStatus(BaseModel):
+    status: str
+    job_id: int | None = None
+    outcome: str | None = None
+    error_code: str | None = None
+    attempt_count: int | None = None
+
+
 class ProcessingResponse(BaseModel):
+    wish_analysis: WishAnalysisStatus | None = None
     fragment_id: int
     source_revision_id: int | None
     source_kind: Literal["content_text", "text_file", "app_asr", "server_asr"] | None = None
@@ -173,6 +182,13 @@ class ProcessingResponse(BaseModel):
     asr: StageStatus
     organization: StageStatus
     extraction: ExtractionStageStatus
+
+    @model_serializer(mode="wrap")
+    def serialize_processing(self, handler):
+        data = handler(self)
+        if self.wish_analysis is None:
+            data.pop("wish_analysis", None)
+        return data
 
 
 class ProcessingJobResponse(BaseModel):

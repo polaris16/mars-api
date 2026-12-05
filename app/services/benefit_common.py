@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models import BenefitStaff, Enterprise, EnterpriseMember, User
+from app.schemas.auth import MAINLAND_MOBILE_DIGITS
 
 
 class BenefitError(HTTPException):
@@ -156,7 +157,9 @@ class BenefitContext:
     def phone(self) -> str:
         user = active_row(self.db, User, self.actor_id)
         phone = normalize_phone(user.phone)
-        if not re.fullmatch(r"[0-9]{7,15}", phone):
+        # [删除-旧] if not re.fullmatch(r"[0-9]{7,15}", phone):
+        # [修改] 旧登录凭证对应的账号也须提供有效的领用手机号。
+        if not re.fullmatch(MAINLAND_MOBILE_DIGITS, phone):
             raise BenefitError(403, "benefit_phone_unavailable", "请使用有效手机号登录")
         return phone
 

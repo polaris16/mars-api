@@ -114,6 +114,21 @@ class ShareInput(BenefitInput):
     recipient_user_id: Id
 
 
+class ProductDemoItemView(BaseModel):
+    product_name: str
+    category: str
+    product_image_url: str
+    result_image_url: str
+
+
+class ProductDemoView(BaseModel):
+    product_name: str
+    person_image_url: str
+    product_image_url: str
+    result_image_url: str
+    products: list[ProductDemoItemView]
+
+
 class CategoryView(BaseModel):
     id: int
     code: str

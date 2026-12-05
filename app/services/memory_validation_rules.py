@@ -83,6 +83,7 @@ class Claim:
 
 def current_records(
     db: Session, owner_id: int, element_id: int | None = None, *, session_id: int | None = None,
+    include_private: bool = True,
 ) -> dict[int, Record]:
     """只返回仍属于该所有者、引用最新文章和可用原文的元素。"""
     newer_source = aliased(MemorySourceRevision)
@@ -147,6 +148,8 @@ def current_records(
     # 单会话图谱仅查询指定会话的现行版本。
     if session_id is not None:
         query = query.where(MemorySession.id == session_id)
+    if not include_private:
+        query = query.where(MemoryFragment.is_private.is_(False))
     contributors = MemoryContributorService()
     return {
         element.id: Record(element, source, draft)

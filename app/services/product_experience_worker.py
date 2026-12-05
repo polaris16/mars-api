@@ -14,6 +14,7 @@ from app.models import MediaAsset, ProductExperiencePreview, ProductExperienceRo
 from app.services import aliyun_try_on
 from app.services.benefit_common import new_row, now_utc, utc
 from app.services.product_experience import close_round, round_status
+from app.services.product_experience_demo import demo_input_digests
 from app.services.product_media import (
     CONFIRMED,
     GENERATED_IMAGE,
@@ -137,21 +138,35 @@ def _inputs(db, claim):
         # 只携带 Worker 所需的对象元数据跨事务读取。
         db.expunge(photo)
         db.expunge(reference)
-        return photo, reference, job.provider_code
+        return photo, reference, job.provider_code, job.mode
 
 
-def _mock_images(photo, reference, storage):
+def _mock_images(photo, reference, storage, mode):
     person = read_verified_image(photo, storage)
     product = read_verified_image(reference, storage)
+    # [新增] 两张输入均匹配演示文件时才使用预制试穿效果。
+    # [删除-旧] 条纹针织是唯一能匹配的参考图，成图固定读取 result.jpg。
+    # [修改] 匹配同一张人物照和指定商品参考图后，返回该商品的预制试穿效果。
+    if mode == "try_on":
+        person_digest, results = demo_input_digests()
+        demo_result = results.get(reference.content_sha256)
+        if photo.content_sha256 == person_digest and demo_result is not None:
+            with decode_image(demo_result.read_bytes(), OUTPUT_TYPE) as image:
+                return _preview_and_output(image)
     person.thumbnail((1440, 1920), Image.Resampling.LANCZOS)
     product.thumbnail(
         (max(1, person.width // 4), max(1, person.height // 4)), Image.Resampling.LANCZOS
     )
     person.paste(product, (person.width - product.width, person.height - product.height))
     ImageDraw.Draw(person).text((8, 8), "MOCK", fill="white", stroke_width=2, stroke_fill="black")
-    preview = person.copy()
+    return _preview_and_output(person)
+
+
+def _preview_and_output(image):
+    """从同一幅成图导出预览和正式作品。"""
+    preview = image.copy()
     preview.thumbnail((540, 720), Image.Resampling.LANCZOS)
-    return [(encode_jpeg(image), image.size) for image in (preview, person)]
+    return [(encode_jpeg(preview), preview.size), (encode_jpeg(image), image.size)]
 
 
 def _try_on_images(data: bytes):
@@ -159,9 +174,10 @@ def _try_on_images(data: bytes):
     content_type = "image/png" if data.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
     try:
         with decode_image(data, content_type) as image:
-            output = (encode_jpeg(image), image.size)
-            image.thumbnail((540, 720), Image.Resampling.LANCZOS)
-            return [(encode_jpeg(image), image.size), output]
+            # [删除-旧] output = (encode_jpeg(image), image.size)
+            # image.thumbnail((540, 720), Image.Resampling.LANCZOS)
+            # return [(encode_jpeg(image), image.size), output]
+            return _preview_and_output(image)
     except HTTPException:
         raise HTTPException(502, "阿里云返回的成图无法解码") from None
 
@@ -248,13 +264,14 @@ def run_next_preview(db, storage) -> bool:
         inputs = _inputs(db, claim)
         if inputs is None:
             return True
-        photo, reference, provider = inputs
+        photo, reference, provider, mode = inputs
         # [删除-旧] if provider != "mock":
         #     raise HTTPException(503, detail="处理提供方未配置")
         # images = _mock_images(photo, reference, storage)
         provider_request_id = None
         if provider == "mock":
-            images = _mock_images(photo, reference, storage)
+            # [删除-旧] images = _mock_images(photo, reference, storage)
+            images = _mock_images(photo, reference, storage, mode)
         elif provider == aliyun_try_on.PROVIDER:
             data, provider_request_id = aliyun_try_on.generate(settings, storage, photo, reference)
             images = _try_on_images(data)

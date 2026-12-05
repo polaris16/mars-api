@@ -1,6 +1,7 @@
 """[新增] 使用现有 AI 任务租约生成追问和回答简述。"""
 
 import re
+from dataclasses import replace
 from datetime import timedelta, timezone
 from time import monotonic
 
@@ -39,6 +40,37 @@ class ModelOutput(BaseModel):
 
 def _question_key(text):
     return re.sub(r"[\W_]", "", text).casefold()
+
+
+# [新增] 从有序录音批次分配模型预算，引用仍落在原整理稿段落。
+def _family_question_paragraphs(documents, paragraphs, max_chars):
+    if len(documents) <= interviews.MAX_MANUAL_FRAGMENTS and sum(
+        len(item.text) for _, item in paragraphs
+    ) <= max_chars:
+        return paragraphs
+
+    recordings = [
+        [(fragment_id, paragraph) for paragraph in inputs if paragraph.text.strip()]
+        for fragment_id, (_, _, inputs) in documents.items()
+    ]
+    recordings = [recording for recording in recordings if recording]
+    count = min(len(recordings), interviews.MAX_MANUAL_FRAGMENTS, max_chars)
+    if not count:
+        return []
+    per_batch, remainder = divmod(max_chars, count)
+    selected = []
+    for index in range(count):
+        start = index * len(recordings) // count
+        end = (index + 1) * len(recordings) // count
+        fragment_id, paragraph = max(
+            (item for recording in recordings[start:end] for item in recording),
+            key=lambda item: len(item[1].text),
+        )
+        limit = per_batch + (index < remainder)
+        excerpt = paragraph.text[:limit]
+        if excerpt.strip():
+            selected.append((fragment_id, replace(paragraph, text=excerpt)))
+    return selected
 
 
 class MemoryInterviewWorker:
@@ -92,7 +124,13 @@ class MemoryInterviewWorker:
             not payload["external_authorized"] or "secret" in (root.visibility, source_story.visibility)
         ):
             raise ExtractionError("interview_consent_required")
-        rows = interviews.fragments(db, source_story.id, root.owner_user_id, payload["fragment_ids"])
+        # [删除-旧] rows = interviews.fragments(db, source_story.id, root.owner_user_id, payload["fragment_ids"])
+        rows = interviews.fragments(
+            db, source_story.id, root.owner_user_id, payload["fragment_ids"],
+            surviving_family_sources=payload.get("prompt_id") is not None,
+        )
+        if len(rows) != len(payload["fragment_ids"]):
+            raise ExtractionError("interview_source_changed")
         manifest = []
         documents = {}
         for fragment, frozen in zip(rows, payload["manifest"]):
@@ -266,6 +304,12 @@ class MemoryInterviewWorker:
             )
             db.add(question)
             db.flush()
+            if job.input_payload.get("prompt_id") is not None:
+                # 整个快照参与生成前复核，发布后只保存模型实际引用的依据。
+                documents = {
+                    fragment_id: document for fragment_id, document in documents.items()
+                    if fragment_id in positions
+                }
             self._store_refs(db, question, "prompt_source", documents, positions)
             self._finish(db, job, "succeeded", outcome="question_created", question_id=question.id)
 
@@ -296,7 +340,13 @@ class MemoryInterviewWorker:
                 ]
                 scope = job.input_payload["manifest"]
                 attempt = job.attempt_count
+                family_job = job.input_payload.get("prompt_id") is not None
                 job.result_payload = {"phase": "generating"}
+            # [新增] 原片段和分享快照保留完整，只对模型输入抽样。
+            if family_job:
+                paragraphs = _family_question_paragraphs(
+                    documents, paragraphs, self.settings.ai_text_max_input_chars,
+                )
             if not paragraphs:
                 raise ExtractionError("interview_draft_empty")
             task = "question" if job_type == interviews.GENERATE else "summary"

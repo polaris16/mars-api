@@ -532,6 +532,14 @@ def _story_recordings(prompt):
     )
 
 
+# [新增] 分享与访谈使用同一冻结范围，并各自复核有效性。
+def _shared_story_recordings(prompt):
+    return _story_recordings(prompt).where(
+        MemoryFragment.id.in_(prompt.shared_fragment_ids),
+        MemoryFragment.is_private.is_(False),
+    )
+
+
 # [删除-旧] def complete_story(db, actor, prompt_id):
 def complete_story(db, actor, prompt_id, options=None):
     """[新增] 由接收者完成任务并固定本次分享的片段范围。"""
@@ -542,15 +550,18 @@ def complete_story(db, actor, prompt_id, options=None):
         story = _story_session(db, prompt)
         if story is None or prompt.first_recorded_at is None:
             raise _problem(409, "family_prompt_recording_required", "请先保存至少一段录音")
-        if story.visibility == "secret":
-            raise _problem(409, "family_prompt_story_secret", "仅自己可见的故事无法分享")
-        fragment_ids = list(
-            db.scalars(_story_recordings(prompt).with_only_columns(MemoryFragment.id))
-        )
-        if not fragment_ids:
+        # [删除-旧] fragment_ids = list(db.scalars(_story_recordings(prompt).with_only_columns(MemoryFragment.id)))
+        # [新增] 隐私录音满足完成条件，但不能进入分享快照。
+        recordings = db.execute(_story_recordings(prompt).with_only_columns(
+            MemoryFragment.id, MemoryFragment.is_private,
+        )).all()
+        if not recordings:
             raise _problem(409, "family_prompt_recording_required", "请先保存至少一段录音")
+        shared_fragment_ids = [fragment_id for fragment_id, private in recordings if not private]
+        if story.visibility == "secret" and shared_fragment_ids:
+            raise _problem(409, "family_prompt_story_secret", "仅自己可见的故事无法分享")
         prompt.completed_at = _now()
-        prompt.shared_fragment_ids = fragment_ids
+        prompt.shared_fragment_ids = shared_fragment_ids
         _stamp(prompt, actor, prompt.completed_at)
         return _completed_interview(db, prompt, story, options)
 
@@ -558,23 +569,108 @@ def complete_story(db, actor, prompt_id, options=None):
 def _completed_interview(db, prompt, story, options):
     """[新增] 访谈暂不可用时仍保存点题完成和原分享快照。"""
     result = _completed_view(prompt)
-    if not get_settings().ai_interview_enabled or (options and not options.generate_interview):
+    # [删除-旧] if (
+    # [删除-旧]     not prompt.shared_fragment_ids or not get_settings().ai_interview_enabled
+    # [删除-旧]     or (options and not options.generate_interview)
+    # [删除-旧] ):
+    # [删除-旧]     return result
+    # [删除-旧] try:
+    # [删除-旧]     with db.begin_nested():
+    # [删除-旧]         if story is None:
+    # [删除-旧]             raise interviews.missing()
+    # [删除-旧]         job = interviews.request_generation(
+    # [删除-旧]             db, story, prompt.shared_fragment_ids, prompt_id=prompt.id,
+    # [删除-旧]             allow_external=bool(options and options.allow_external_processing),
+    # [删除-旧]         )
+    # [删除-旧]         result["interview_job_id"] = job.id
+    # [删除-旧] except HTTPException as exc:
+    # [删除-旧]     if options is not None:
+    # [删除-旧]         result["interview_error_code"] = (
+    # [删除-旧]             exc.detail.get("code") if isinstance(exc.detail, dict) else "interview_source_changed"
+    # [删除-旧]         )
+
+    # [新增] 关闭功能或仅保存隐私录音时，无请求体的旧调用保留原响应。
+    if options is None and (
+        not prompt.shared_fragment_ids or not get_settings().ai_interview_enabled
+    ):
         return result
-    try:
-        with db.begin_nested():
-            if story is None:
-                raise interviews.missing()
-            job = interviews.request_generation(
-                db, story, prompt.shared_fragment_ids, prompt_id=prompt.id,
-                allow_external=bool(options and options.allow_external_processing),
-            )
-            result["interview_job_id"] = job.id
-    except HTTPException as exc:
-        if options is not None:
-            result["interview_error_code"] = (
+    state = _interview_state(db, prompt, story)
+    if state["status"] == "not_requested" and (options is None or options.generate_interview):
+        try:
+            with db.begin_nested():
+                sources = list(db.scalars(
+                    _shared_story_recordings(prompt).with_only_columns(MemoryFragment.id)
+                ))
+                job = interviews.request_generation(
+                    db, story, sources, prompt_id=prompt.id,
+                    allow_external=bool(options and options.allow_external_processing),
+                )
+            state = _interview_job_state(job)
+        except HTTPException as exc:
+            error_code = (
                 exc.detail.get("code") if isinstance(exc.detail, dict) else "interview_source_changed"
             )
+            state = {"status": "failed", "can_retry": True, "error_code": error_code}
+    result["interview"] = state
+    if state.get("job"):
+        result["interview_job_id"] = state["job"]["id"]
+    if state.get("error_code"):
+        result["interview_error_code"] = state["error_code"]
     return result
+
+
+# [新增] 点题历史中可恢复查询首轮追问，模型错误从任务表回显。
+def _interview_job_state(job):
+    view = interviews.job_view(job)
+    enabled = get_settings().ai_interview_enabled
+    status = view["status"]
+    error_code = view["error_code"]
+    if status == "succeeded":
+        status = "question_ready" if view["question_id"] is not None else "no_question"
+    elif status in interviews.ACTIVE and not enabled:
+        status, error_code = "disabled", "interview_disabled"
+    return {
+        "status": status,
+        "can_retry": enabled and status in ("failed", "cancelled"),
+        "error_code": error_code,
+        "job": view,
+    }
+
+
+def _interview_state(db, prompt, story):
+    if prompt.completed_at is None:
+        return {"status": "not_started", "can_retry": False}
+    if not prompt.shared_fragment_ids:
+        return {"status": "no_eligible_recording", "can_retry": False}
+    if story is None:
+        return {"status": "failed", "can_retry": False, "error_code": "interview_source_changed"}
+    job = interviews.latest_family_job(db, story.id, prompt.id)
+    if job is not None:
+        state = _interview_job_state(job)
+        if state["can_retry"]:
+            eligible = _shared_story_recordings(prompt).where(
+                MemoryFragment.id.in_(job.input_payload["fragment_ids"])
+            )
+            state["can_retry"] = db.scalar(
+                eligible.with_only_columns(MemoryFragment.id).limit(1)
+            ) is not None
+        return state
+    if not get_settings().ai_interview_enabled:
+        return {"status": "disabled", "can_retry": False, "error_code": "interview_disabled"}
+    eligible = _shared_story_recordings(prompt).with_only_columns(MemoryFragment.id).limit(1)
+    if db.scalar(eligible) is None:
+        return {"status": "no_eligible_recording", "can_retry": False}
+    return {"status": "not_requested", "can_retry": True}
+
+
+def read_interview_state(db, actor, prompt_id):
+    with db.begin():
+        prompt = _prompt(db, actor, prompt_id, recipient=True)
+        story = _story_session(db, prompt)
+        state = _interview_state(db, prompt, story)
+        if state["status"] == "not_requested" and interviews.open_generation(db, story.id):
+            state.update(status="failed", error_code="interview_already_open")
+        return state
 
 
 def read_shared_story(db, actor, prompt_id, storage):
@@ -586,13 +682,17 @@ def read_shared_story(db, actor, prompt_id, storage):
             prompt.completed_at is None
             or prompt.story_share_revoked_at is not None
             or story is None
-            or story.visibility == "secret"
+            or (story.visibility == "secret" and prompt.shared_fragment_ids)
         ):
             raise _missing()
-        recordings = db.execute(
-            _story_recordings(prompt).where(MemoryFragment.id.in_(prompt.shared_fragment_ids))
-        ).all()
-        if not recordings:
+        # [删除-旧] recordings = db.execute(
+        # [删除-旧]     _story_recordings(prompt).where(
+        # [删除-旧]         MemoryFragment.id.in_(prompt.shared_fragment_ids),
+        # [删除-旧]         MemoryFragment.is_private.is_(False),
+        # [删除-旧]     )
+        # [删除-旧] ).all()
+        recordings = db.execute(_shared_story_recordings(prompt)).all()
+        if not recordings and prompt.shared_fragment_ids:
             raise _missing()
         fragments = []
         for fragment, asset in recordings:

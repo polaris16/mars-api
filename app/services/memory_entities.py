@@ -347,8 +347,11 @@ class MemoryEntityService:
         )
 
     @classmethod
-    def element_refs(cls, db: Session, element_id: int) -> list[dict]:
-        query = cls._evidence_query().where(MemoryElement.id == element_id).with_only_columns(
+    def element_refs(cls, db: Session, element_id: int, *, shared: bool = False) -> list[dict]:
+        query = cls._evidence_query().where(MemoryElement.id == element_id)
+        if shared:
+            query = query.where(cls._without_private_identity())
+        query = query.with_only_columns(
             LifeEntity.id, LifeEntity.entity_type, LifeEntityAlias.alias_name,
             MemoryElementEntity.relation_type,
         ).distinct().order_by(LifeEntity.id, LifeEntityAlias.alias_name)
@@ -358,6 +361,17 @@ class MemoryEntityService:
                 "id": entity_id, "entity_type": kind, "display_name": name, "relation_type": role,
             })
         return list(refs.values())
+
+    @staticmethod
+    def _without_private_identity():
+        """共享读取不复用含隐私证据的身份归并。会话图谱仍可展示原文中的独立称谓。"""
+        return ~select(MemoryElementEntity.id).join(
+            MemoryElement, MemoryElement.id == MemoryElementEntity.memory_element_id,
+        ).join(
+            MemoryFragment, MemoryFragment.id == MemoryElement.source_fragment_id,
+        ).where(
+            MemoryElementEntity.entity_id == LifeEntity.id, MemoryFragment.is_private.is_(True),
+        ).correlate(LifeEntity).exists()
 
     def list_entities(
         self,
@@ -371,8 +385,13 @@ class MemoryEntityService:
         *,
         sort: NameSort = "default",
     ) -> dict:
-        self.memories._session_access(db, user.id, session_id)
-        query = self._evidence_query().where(MemorySession.id == session_id)
+        _, role = self.memories._session_access(db, user.id, session_id)
+        # [新增] 实体名称和别名须从访问者可读的片段取证。
+        query = self._evidence_query().where(
+            MemorySession.id == session_id, *self.memories._fragment_filters(session_id, role == "owner"),
+        )
+        if role != "owner":
+            query = query.where(self._without_private_identity())
         if entity_type is not None:
             query = query.where(LifeEntity.entity_type == entity_type)
         if element_id is not None:
@@ -397,10 +416,14 @@ class MemoryEntityService:
         return {"items": list(items), "page": page, "page_size": page_size, "total": total}
 
     def get_entity(self, db: Session, user: User, session_id: int, entity_id: int) -> dict:
-        self.memories._session_access(db, user.id, session_id)
+        _, role = self.memories._session_access(db, user.id, session_id)
         query = self._evidence_query().where(
             MemorySession.id == session_id, LifeEntity.id == entity_id,
-        ).with_only_columns(
+            *self.memories._fragment_filters(session_id, role == "owner"),
+        )
+        if role != "owner":
+            query = query.where(self._without_private_identity())
+        query = query.with_only_columns(
             LifeEntity.entity_type, LifeEntityAlias.alias_name, MemoryElement.id,
             MemoryEntityEvidence.evidence,
         ).order_by(LifeEntityAlias.alias_name, MemoryElement.id, MemoryEntityEvidence.id)

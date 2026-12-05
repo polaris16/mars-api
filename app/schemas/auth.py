@@ -1,8 +1,17 @@
 """认证接口请求与响应模型。"""
 
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+# [新增] App 当前仅支持中国大陆手机号登录，后端按同一规则校验。
+MAINLAND_MOBILE_DIGITS = r"1[3-9][0-9]{9}"
+MainlandMobile = Annotated[
+    str,
+    StringConstraints(pattern=rf"^{MAINLAND_MOBILE_DIGITS}$"),
+    Field(description="中国大陆 11 位手机号码，不含区号"),
+]
 
 
 class LoginUserResponse(BaseModel):
@@ -17,14 +26,16 @@ class LoginUserResponse(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    phone: str = Field(min_length=1, max_length=20)
+    # [删除-旧] phone: str = Field(min_length=1, max_length=20)
+    phone: MainlandMobile
     # 开发阶段使用固定验证码，正式接短信后沿用此字段。
     code: str = Field(min_length=6, max_length=6)
 
 
 # 模拟发送验证码请求。
 class SendCodeRequest(BaseModel):
-    phone: str = Field(min_length=1, max_length=20)
+    # [删除-旧] phone: str = Field(min_length=1, max_length=20)
+    phone: MainlandMobile
 
 
 class LoginResponse(BaseModel):

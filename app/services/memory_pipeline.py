@@ -26,6 +26,7 @@ from app.schemas.memory_processing import (
     DraftVersionCreate, NarrationInput, ProcessingJobCreate, TranscriptSegment,
 )
 from app.services.audio_transcription import AudioTranscriptionModel, TranscriptionResult
+from app.services import wish_processing
 from app.services.draft_provenance import apply_owner_edit, create_model_paragraphs
 from app.services.memory_extraction_service import (
     ACTIVE_STATUSES, JOB_TYPE, Claim, MemoryExtractionService, Source, _bounded_io, _now, _problem,
@@ -69,7 +70,11 @@ class MemoryPipelineService:
         fragment, memory, role = self.memories._fragment_access(
             db, user.id, fragment_id, lock=write, expected_session_id=session_id
         )
-        if memory.visibility is None:
+        wish_audio = (
+            self.settings.ai_wish_enabled and fragment.source_type == "audio"
+            and role == "owner"
+        )
+        if memory.visibility is None and not wish_audio:
             raise _problem(409, "VERSIONED_MEMORY_REQUIRED")
         if write:
             self.memories._require_source_owner(memory, role)
@@ -478,6 +483,7 @@ class MemoryPipelineService:
         db.flush()
         retire_elements(db, fragment.id, actor.id)
         self._enqueue_extraction(db, actor, fragment, allow_external)
+        wish_processing.current_draft_changed(db, fragment, revision, draft, actor.id)
         return {"draft_version_id": draft.id, "source_revision_id": revision.id}
 
     def _enqueue_extraction(self, db, user, fragment, allow_external: bool) -> None:
@@ -578,6 +584,7 @@ class MemoryPipelineService:
             db.flush()
             retire_elements(db, fragment.id, user.id)
             self._enqueue_extraction(db, user, fragment, False)
+            wish_processing.current_draft_changed(db, fragment, source, draft, user.id)
             return self._draft_response(draft, source, include_body=True)
 
     @staticmethod
@@ -620,10 +627,11 @@ class MemoryPipelineService:
             "EXTRACTION_INPUT_OR_AUTHORIZATION_REQUIRED" if draft else None
         ))
         if ext_job and ext_job.status == "succeeded":
-            rows = db.scalars(self.extraction._elements(session_id).where(
+            shared = memory.owner_user_id != user.id
+            # [删除-旧] rows = db.scalars(self.extraction._elements(session_id).where(
+            rows = db.scalars(self.extraction._elements(session_id, include_private=not shared).where(
                 MemoryElement.processing_job_id == ext_job.id,
             ).order_by(MemoryElement.sequence_no))
-            shared = memory.owner_user_id != user.id
             invalidated = set() if shared else invalidated_verification_ids(db, user.id)
             extraction["elements"] = [
                 self.extraction.element_response(db, row, shared=shared, invalidated=row.id in invalidated)
@@ -633,6 +641,8 @@ class MemoryPipelineService:
             extraction["fallback_element_id"] = (ext_job.result_payload or {}).get("fallback_element_id")
         return {
             "fragment_id": fragment_id, "source_revision_id": source.id if source else None,
+            **({"wish_analysis": wish_processing.progress(db, fragment)}
+               if memory.owner_user_id == user.id and fragment.source_type == "audio" else {}),
             "source_kind": source.source_kind if source else None,
             "draft_version_id": draft.id if draft else None,
             "upload_processed_at": draft.created_at if draft else None, "asr": asr_status,

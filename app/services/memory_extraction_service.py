@@ -834,7 +834,8 @@ class MemoryExtractionService:
     def get_job(
         self, db: Session, user: User, session_id: int, job_id: int
     ) -> ExtractionJobResponse:
-        self.memories._session_access(db, user.id, session_id)
+        _, role = self.memories._session_access(db, user.id, session_id)
+        # [新增] 任务 ID 与片段详情采用同一隐私范围。
         job = db.scalar(
             self._jobs(session_id)
             .join(
@@ -843,8 +844,7 @@ class MemoryExtractionService:
             )
             .where(
                 AIProcessingJob.id == job_id,
-                MemoryFragment.session_id == session_id,
-                MemoryFragment.is_del.is_(False),
+                *self.memories._fragment_filters(session_id, role == "owner"),
             )
             .execution_options(populate_existing=True)
         )
@@ -881,7 +881,7 @@ class MemoryExtractionService:
         )
 
     @staticmethod
-    def _elements(session_id: int):
+    def _elements(session_id: int, *, include_private: bool):
         return (
             select(MemoryElement)
             .join(
@@ -891,8 +891,7 @@ class MemoryExtractionService:
             .where(
                 MemoryElement.session_id == session_id,
                 MemoryElement.is_del.is_(False),
-                MemoryFragment.session_id == session_id,
-                MemoryFragment.is_del.is_(False),
+                *MemoryService._fragment_filters(session_id, include_private),
             )
         )
 
@@ -926,7 +925,7 @@ class MemoryExtractionService:
             effective_status = case(
                 (MemoryElement.id.in_(invalidated), "pending"), else_=MemoryElement.verification_status,
             )
-        query = self._elements(session_id)
+        query = self._elements(session_id, include_private=not shared)
         for column, value in (
             (MemoryElement.source_fragment_id, source_fragment_id),
             (MemoryElement.processing_job_id, processing_job_id),
@@ -954,8 +953,9 @@ class MemoryExtractionService:
     def _element(
         self, db: Session, user_id: int, session_id: int, element_id: int
     ) -> MemoryElement:
-        self.memories._session_access(db, user_id, session_id)
-        row = db.scalar(self._elements(session_id).where(MemoryElement.id == element_id))
+        _, role = self.memories._session_access(db, user_id, session_id)
+        row = db.scalar(self._elements(session_id, include_private=role == "owner")
+                        .where(MemoryElement.id == element_id))
         if row is None:
             raise _problem(404, "MEMORY_ELEMENT_NOT_FOUND")
         return row
@@ -979,7 +979,8 @@ class MemoryExtractionService:
         if invalidated or (shared and row.last_validation_job_id is not None):
             response.verification_status = "pending"
         if row.draft_version_id is not None:
-            response.entities = MemoryEntityService.element_refs(db, row.id)
+            # [删除-旧] response.entities = MemoryEntityService.element_refs(db, row.id)
+            response.entities = MemoryEntityService.element_refs(db, row.id, shared=shared)
         return response
 
     def get_provenance(

@@ -24,7 +24,8 @@ MessageCursor = Annotated[int | None, Query(ge=0, le=2**63 - 1)]
 PageLimit = Annotated[int, Query(ge=1, le=50)]
 
 
-@router.get("", response_model=ConversationPage, summary="查询我的站内会话")
+@router.get("", response_model=ConversationPage, response_model_exclude_unset=True,
+            summary="查询我的站内会话")
 def list_my_conversations(
     ctx: Context,
     cursor: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
@@ -50,6 +51,7 @@ def open_friend_conversation(ctx: Context, body: FriendConversationInput, respon
 @router.get(
     "/{conversation_id}/messages",
     response_model=MessagePage,
+    response_model_exclude_unset=True,
     summary="查询历史或增量消息",
 )
 def list_conversation_messages(
@@ -65,6 +67,7 @@ def list_conversation_messages(
 @router.post(
     "/{conversation_id}/messages",
     response_model=ChatMessageView,
+    response_model_exclude_unset=True,
     status_code=201,
     responses={200: {"model": ChatMessageView}},
     summary="发送好友消息",

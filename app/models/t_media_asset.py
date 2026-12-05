@@ -29,12 +29,17 @@ class MediaAsset(Base):
         UniqueConstraint("object_key", name="t_media_asset_object_key_key"),
         CheckConstraint(
             f"purpose IN ('recording', 'source', 'attachment', {PRODUCT_IMAGE_PURPOSES}, "
-            f"{PARTNER_IMAGE_PURPOSES}, 'user_avatar', 'family_prompt_media')",
+            # [删除-旧] f"{PARTNER_IMAGE_PURPOSES}, 'user_avatar', 'family_prompt_media')",
+            f"{PARTNER_IMAGE_PURPOSES}, 'user_avatar', 'family_prompt_media', 'wish_achievement_photo')",
             name="ck_t_media_asset_purpose",
         ),
         CheckConstraint(
             "purpose <> 'family_prompt_media' OR media_type IN ('image', 'video')",
             name="ck_t_media_asset_family_prompt_type",
+        ),
+        CheckConstraint(
+            "purpose <> 'wish_achievement_photo' OR media_type = 'image'",
+            name="ck_media_asset_wish_achievement_photo",
         ),
         CheckConstraint(
             f"purpose NOT IN ({PARTNER_IMAGE_PURPOSES}, 'user_avatar') OR media_type = 'image'",
@@ -124,7 +129,7 @@ class MediaAsset(Base):
     purpose = Column(
         String(30),
         nullable=False,
-        comment="用途：录音、片段来源、附件、家人点题、用户头像、产品体验图片或伙伴照片",
+        comment="用途：录音、片段来源、附件、家人点题、用户头像、产品体验图片、伙伴照片或心愿成就卡照片",
     )
     media_type = Column(String(20), nullable=False, comment="媒体类型：audio/image/video/text")
     storage_provider = Column(String(40), nullable=False, comment="对象存储提供商")

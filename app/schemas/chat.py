@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 from app.schemas.benefits import BenefitInput, Id
 
@@ -36,7 +36,24 @@ class PartnerCardInput(BenefitInput):
     partner_id: Id
 
 
-SendMessageInput = Annotated[TextMessageInput | PartnerCardInput, Field(discriminator="type")]
+# [删除-旧] SendMessageInput = Annotated[TextMessageInput | PartnerCardInput, Field(discriminator="type")]
+class WishAchievementCardInput(BenefitInput):
+    type: Literal["wish_achievement_card"]
+    client_message_id: UUID
+    achievement_id: Id | None = None
+    source_share_id: Id | None = None
+    include_photos: StrictBool = True
+
+    @model_validator(mode="after")
+    def one_card_source(self):
+        if (self.achievement_id is None) == (self.source_share_id is None):
+            raise ValueError("请提供本人卡片 ID 或转发来源 ID")
+        return self
+
+
+SendMessageInput = Annotated[
+    TextMessageInput | PartnerCardInput | WishAchievementCardInput, Field(discriminator="type"),
+]
 
 
 class PartnerCardView(BaseModel):
@@ -45,15 +62,23 @@ class PartnerCardView(BaseModel):
     display_name: str | None = None
 
 
+class WishAchievementCardPreview(BaseModel):
+    is_available: bool
+    share_id: int | None = None
+    title: str | None = None
+    include_photos: bool = False
+
+
 class ChatMessageView(BaseModel):
     id: int
     sequence_no: int
-    type: Literal["text", "partner_card"]
+    type: Literal["text", "partner_card", "wish_achievement_card"]
     sender_user_id: int
     client_message_id: UUID
     created_at: datetime
     text: str | None = None
     partner_card: PartnerCardView | None = None
+    wish_achievement_card: WishAchievementCardPreview | None = None
 
 
 class MessagePage(BaseModel):

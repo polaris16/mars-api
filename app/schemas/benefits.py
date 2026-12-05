@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from app.schemas.auth import MAINLAND_MOBILE_DIGITS
+
 Id = Annotated[int, Field(gt=0, le=2**63 - 1)]
 PositiveCount = Annotated[int, Field(gt=0, le=2**31 - 1)]
 OrderIndex = Annotated[int, Field(ge=0, le=2**31 - 1)]
@@ -16,6 +18,10 @@ Ref = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_
 # 内容寻址的受控文档，既可在本地 Mock 存储，也可在私有对象存储预置。
 DocumentRef = Annotated[str, StringConstraints(pattern=r"^benefits/documents/[a-f0-9]{64}\.txt$")]
 Phone = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\+?[0-9]{7,15}$")]
+# [新增] 权益领用对应用户登录手机号，发放时兼容已有的中国区号写法。
+RecipientMobile = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=rf"^(?:\+?86)?{MAINLAND_MOBILE_DIGITS}$")
+]
 ShortReason = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,49}$")]
 EnterpriseRole = Literal["admin", "issuer", "support"]
 StaffRole = Literal["admin", "ops", "dispatcher", "provider", "identity_reviewer"]
@@ -169,7 +175,8 @@ class PurchaseActivate(BenefitInput):
 
 
 class IssueItem(BenefitInput):
-    recipient_phone: Phone
+    # [删除-旧] recipient_phone: Phone
+    recipient_phone: RecipientMobile
     claim_expires_at: AwareDatetime | None = None
 
 

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -230,9 +230,10 @@ class MemoryService:
             raise self._not_found()
         # Lock the session before the fragment, matching membership and consent changes.
         memory, role = self._session_access(session, user_id, session_id, lock=lock)
+        # [删除-旧] query = select(MemoryFragment).where(*filters, MemoryFragment.session_id == session_id)
+        # [新增] 片段访问在会话授权后复核，涵盖转写、处理进度及片段附件。
         query = select(MemoryFragment).where(
-            *filters,
-            MemoryFragment.session_id == session_id,
+            MemoryFragment.id == fragment_id, *self._fragment_filters(session_id, role == "owner"),
         )
         if lock:
             query = query.with_for_update()
@@ -358,16 +359,20 @@ class MemoryService:
             self._refresh_asset_status(session, asset)
 
     @staticmethod
-    def _latest_recorded_at(session: Session, session_id: int) -> datetime | None:
+    def _fragment_filters(session_id, include_private: bool):
+        filters = (MemoryFragment.session_id == session_id, MemoryFragment.is_del.is_(False))
+        return filters if include_private else (*filters, MemoryFragment.is_private.is_(False))
+
+    @classmethod
+    def _latest_recorded_at(cls, session: Session, session_id: int) -> datetime | None:
         return session.scalar(
             select(func.max(MemoryFragment.recorded_at)).where(
-                MemoryFragment.session_id == session_id,
-                MemoryFragment.is_del.is_(False),
+                *cls._fragment_filters(session_id, True)
             )
         )
 
-    @staticmethod
-    def _latest_excerpt(session: Session, session_id: int) -> str | None:
+    @classmethod
+    def _latest_excerpt(cls, session: Session, session_id: int, include_private: bool) -> str | None:
         excerpt = session.scalar(
             select(
                 func.coalesce(
@@ -376,10 +381,7 @@ class MemoryService:
                     MemoryFragment.content_text,
                 )
             )
-            .where(
-                MemoryFragment.session_id == session_id,
-                MemoryFragment.is_del.is_(False),
-            )
+            .where(*cls._fragment_filters(session_id, include_private))
             .order_by(MemoryFragment.recorded_at.desc(), MemoryFragment.sequence_no.desc())
             .limit(1)
         )
@@ -451,14 +453,27 @@ class MemoryService:
         # 带方向的排序值完整指定排序，早期 sort 与 order 组合继续有效。
         if sort.endswith(("_asc", "_desc")):
             sort, order = sort.rsplit("_", 1)
+        # [新增] 共享列表的顺序与最近录制时间都基于可见片段。
+        shared_last = (
+            select(func.max(MemoryFragment.recorded_at))
+            .where(*self._fragment_filters(MemorySession.id, False))
+            .correlate(MemorySession)
+            .scalar_subquery()
+        )
+        visible_last = case(
+            (MemorySession.owner_user_id == user_id, MemorySession.last_material_at),
+            else_=shared_last,
+        )
         sort_column = (
             MemorySession.created_at
             if sort == "created_at"
-            else func.coalesce(MemorySession.last_material_at, MemorySession.created_at)
+            # [删除-旧] else func.coalesce(MemorySession.last_material_at, MemorySession.created_at)
+            else func.coalesce(visible_last, MemorySession.created_at)
         )
         ordering = sort_column.desc() if order == "desc" else sort_column.asc()
         candidates = session.execute(
-            select(MemorySession, MemorySessionMember)
+            # [删除-旧] select(MemorySession, MemorySessionMember)
+            select(MemorySession, MemorySessionMember, visible_last)
             .outerjoin(
                 MemorySessionMember,
                 (
@@ -477,8 +492,8 @@ class MemoryService:
         )
         # Filter invalid source relationships before counting or slicing a page.
         rows = [
-            row
-            for row, member in candidates
+            (row, last_recorded_at)
+            for row, member, last_recorded_at in candidates
             if row.owner_user_id == user_id
             or (member is not None and self._shared_access_is_effective(session, row, member))
             or (row.visibility == "public" and self._public_access(session, row, user_id))
@@ -486,21 +501,17 @@ class MemoryService:
         total = len(rows)
         start = (page - 1) * page_size
         items = []
-        for row in rows[start : start + page_size]:
+        for row, last_recorded_at in rows[start : start + page_size]:
+            owner = row.owner_user_id == user_id
+            fragment_filters = self._fragment_filters(row.id, owner)
             fragment_count = (
-                session.scalar(
-                    select(func.count(MemoryFragment.id)).where(
-                        MemoryFragment.session_id == row.id, MemoryFragment.is_del.is_(False)
-                    )
-                )
+                session.scalar(select(func.count(MemoryFragment.id)).where(*fragment_filters))
                 or 0
             )
             attachment_count = (
                 session.scalar(
-                    select(func.count(FragmentAttachment.id))
-                    .where(
-                        FragmentAttachment.session_id == row.id,
-                        FragmentAttachment.is_del.is_(False),
+                    select(func.count()).select_from(
+                        self._attachment_query(row.id, None, include_private=owner).subquery()
                     )
                 )
                 or 0
@@ -509,7 +520,7 @@ class MemoryService:
                 session.scalar(
                     select(func.coalesce(func.sum(MediaAsset.duration_ms), 0))
                     .join(MemoryFragment, MemoryFragment.source_asset_id == MediaAsset.id)
-                    .where(MemoryFragment.session_id == row.id, MemoryFragment.is_del.is_(False))
+                    .where(*fragment_filters)
                 )
                 or 0
             )
@@ -519,7 +530,7 @@ class MemoryService:
                 else None
             )
             # 摘要使用录制时间，与会话的最近素材时间保持一致。
-            excerpt = self._latest_excerpt(session, row.id)
+            excerpt = self._latest_excerpt(session, row.id, owner)
             items.append(
                 {
                     "id": row.id,
@@ -528,7 +539,7 @@ class MemoryService:
                     "title": row.title,
                     "is_favorite": row.is_favorite,
                     "visibility": row.visibility,
-                    "last_recorded_at": row.last_material_at,
+                    "last_recorded_at": last_recorded_at,
                     "created_at": row.created_at,
                     "fragment_count": fragment_count,
                     "attachment_count": attachment_count,
@@ -603,6 +614,13 @@ class MemoryService:
                 affected_asset_ids.add(attachment.media_asset_id)
             self._refresh_assets_after_unlink(session, affected_asset_ids)
             # 该会话的历史元素可能支撑其他会话的核对问题。
+            if get_settings().ai_wish_enabled and fragments:
+                from app.services import wish_processing
+                from app.services.memory_validation_queue import lock_owner
+
+                lock_owner(session, row.owner_user_id)
+                affected = wish_processing.retire(session, [fragment.id for fragment in fragments])
+                wish_processing.refresh(session, affected)
             if row.visibility is not None:
                 schedule_material_validation(
                     session, row.owner_user_id, row.id, actor_id=user.id, reason="session_deleted",
@@ -1206,7 +1224,11 @@ class MemoryService:
         if request_key is not None:
             # 空定位数组维持存量幂等指纹。
             excluded = {"audio_asset_id"}
-            for field in ("transcript_segments", "source_origin", "narrator_user_id", "narrator_spans"):
+            for field in (
+                "transcript_segments", "source_origin", "narrator_user_id", "narrator_spans",
+                "is_private",
+                "allow_external_wish_analysis",
+            ):
                 if not getattr(body, field):
                     excluded.add(field)
             payload = body.model_dump(mode="json", exclude=excluded)
@@ -1217,6 +1239,15 @@ class MemoryService:
         with session.begin():
             row, role = self._session_access(session, user.id, session_id, lock=True)
             self._require_source_owner(row, role)
+            if body.is_private and role != "owner":
+                raise HTTPException(status_code=403, detail="只有会话所有者可以保存隐私录音")
+            wish_scope = None
+            if body.allow_external_wish_analysis:
+                if role != "owner":
+                    raise HTTPException(403, "仅录音所有者可授权心愿分析")
+                from app.services.memory_extraction_service import MemoryExtractionService
+
+                wish_scope = MemoryExtractionService()._model_scope()
             contributor = self._require_contribution(session, row, user, role)
             # 持有会话锁时查找请求键，同一次保存只允许首次请求落库。
             if request_key is not None:
@@ -1270,6 +1301,20 @@ class MemoryService:
                 asset, row, source=True
             ):
                 raise self._not_found()
+            # [新增] 对象锁保护隐私复用校验，历史公开链接也不能被复用为私有对象。
+            if body.source_type == "audio" and session.scalar(
+                select(MemoryFragment.id).where(
+                    MemoryFragment.source_asset_id == asset.id,
+                    MemoryFragment.is_private.is_not(body.is_private),
+                ).limit(1)
+            ) is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "recording_privacy_asset_conflict",
+                        "message": "请使用新的上传标识，为此录音创建独立的媒体对象",
+                    },
+                )
             last_no = (
                 session.scalar(
                     select(func.max(MemoryFragment.sequence_no)).where(
@@ -1286,6 +1331,8 @@ class MemoryService:
                 contributor_id=contributor.id,
                 source_type=body.source_type,
                 source_asset_id=asset.id if asset else None,
+                is_private=body.is_private,
+                wish_external_scope=wish_scope,
                 content_text=body.content_text,
                 transcript_raw=body.transcript_raw,
                 client_request_key=request_key,
@@ -1302,7 +1349,8 @@ class MemoryService:
             session.flush()
             # 补录旧片段可能晚于最近片段到达，取现存片段的最大业务时间。
             row.last_material_at = self._latest_recorded_at(session, row.id)
-            if row.topic_id is not None:
+            # 隐私片段不纳入话题讨论人数。
+            if row.topic_id is not None and not fragment.is_private:
                 TopicService.record_participation(session, row.topic_id, user.id)
             # [新增] 点题的首段录音与片段保存在同一事务。
             if fragment.source_type == "audio":
@@ -1333,13 +1381,10 @@ class MemoryService:
         *,
         sort: FragmentSort = "default",
     ) -> dict:
-        self._session_access(session, user.id, session_id)
+        _, role = self._session_access(session, user.id, session_id)
+        filters = self._fragment_filters(session_id, role == "owner")
         total = (
-            session.scalar(
-                select(func.count(MemoryFragment.id)).where(
-                    MemoryFragment.session_id == session_id, MemoryFragment.is_del.is_(False)
-                )
-            )
+            session.scalar(select(func.count(MemoryFragment.id)).where(*filters))
             or 0
         )
         # 序号仍是默认顺序，也用于记录时间相同的片段。
@@ -1353,7 +1398,7 @@ class MemoryService:
         }[sort]
         rows = session.scalars(
             select(MemoryFragment)
-            .where(MemoryFragment.session_id == session_id, MemoryFragment.is_del.is_(False))
+            .where(*filters)
             .order_by(*order, fragment.id)
             .offset((page - 1) * page_size)
             .limit(page_size)
@@ -1389,6 +1434,7 @@ class MemoryService:
             "sequence_no": fragment.sequence_no,
             "contributor_id": fragment.contributor_id,
             "source_type": fragment.source_type,
+            "is_private": fragment.is_private,
             "source_asset": self._asset_response(source_asset, storage) if source_asset else None,
             "content_text": fragment.content_text,
             "transcript_raw": fragment.transcript_raw,
@@ -1518,6 +1564,12 @@ class MemoryService:
             memory.last_material_at = self._latest_recorded_at(session, memory.id)
             memory.updated_by = user.id
             memory.updated_at = now
+            if get_settings().ai_wish_enabled and fragment.source_type == "audio":
+                from app.services import wish_processing
+                from app.services.memory_validation_queue import lock_owner
+
+                lock_owner(session, memory.owner_user_id)
+                wish_processing.refresh(session, wish_processing.retire(session, [fragment.id]))
             # 删除来源时同事务登记跨会话复验。
             if memory.visibility is not None:
                 schedule_material_validation(
@@ -1667,21 +1719,27 @@ class MemoryService:
         return memory, role
 
     @staticmethod
-    def _attachment_query(memory_id: int, fragment_id: int | None):
+    def _attachment_query(memory_id: int, fragment_id: int | None, *, include_private: bool):
         query = select(FragmentAttachment).where(
             FragmentAttachment.session_id == memory_id, FragmentAttachment.is_del.is_(False)
         )
         if fragment_id is not None:
             query = query.where(FragmentAttachment.fragment_id == fragment_id)
+        if not include_private:
+            # 旧版片段附件仍可出现在故事附件列表，继承所挂录音的隐私。
+            query = query.where(~select(MemoryFragment.id).where(
+                MemoryFragment.id == FragmentAttachment.fragment_id,
+                MemoryFragment.is_private.is_(True),
+            ).exists())
         return query
 
     def list_attachments(
         self, session: Session, user: User, target_id: int, storage: ObjectStorageService,
         *, story: bool = False,
     ) -> list[dict]:
-        memory, _ = self._attachment_target(session, user.id, target_id, story=story)
+        memory, role = self._attachment_target(session, user.id, target_id, story=story)
         rows = session.scalars(
-            self._attachment_query(memory.id, None if story else target_id)
+            self._attachment_query(memory.id, None if story else target_id, include_private=role == "owner")
             .order_by(FragmentAttachment.sort_order, FragmentAttachment.id)
         ).all()
         return [self._attachment_response(session, row, storage) for row in rows]
@@ -1702,7 +1760,7 @@ class MemoryService:
         with session.begin():
             memory, role = self._attachment_target(session, user.id, target_id, story=story, lock=True)
             link = session.scalar(
-                self._attachment_query(memory.id, None if story else target_id)
+                self._attachment_query(memory.id, None if story else target_id, include_private=role == "owner")
                 .where(FragmentAttachment.id == attachment_id)
             )
             if link is None:
@@ -1725,7 +1783,7 @@ class MemoryService:
         with session.begin():
             memory, role = self._attachment_target(session, user.id, target_id, story=story, lock=True)
             link = session.scalar(
-                self._attachment_query(memory.id, None if story else target_id)
+                self._attachment_query(memory.id, None if story else target_id, include_private=role == "owner")
                 .where(FragmentAttachment.id == attachment_id)
             )
             if link is None:
@@ -1819,18 +1877,18 @@ class MemoryService:
     def get_session_detail(
         self, session: Session, user: User, session_id: int, storage: ObjectStorageService
     ) -> dict:
-        row, _ = self._session_access(session, user.id, session_id)
+        row, role = self._session_access(session, user.id, session_id)
+        owner = role == "owner"
+        filters = self._fragment_filters(row.id, owner)
         fragments = session.scalars(
             select(MemoryFragment)
-            .where(MemoryFragment.session_id == row.id, MemoryFragment.is_del.is_(False))
+            .where(*filters)
             .order_by(MemoryFragment.sequence_no)
         ).all()
         attachment_count = (
             session.scalar(
-                select(func.count(FragmentAttachment.id))
-                .where(
-                    FragmentAttachment.session_id == row.id,
-                    FragmentAttachment.is_del.is_(False),
+                select(func.count()).select_from(
+                    self._attachment_query(row.id, None, include_private=owner).subquery()
                 )
             )
             or 0
@@ -1839,7 +1897,7 @@ class MemoryService:
             session.scalar(
                 select(func.coalesce(func.sum(MediaAsset.duration_ms), 0))
                 .join(MemoryFragment, MemoryFragment.source_asset_id == MediaAsset.id)
-                .where(MemoryFragment.session_id == row.id, MemoryFragment.is_del.is_(False))
+                .where(*filters)
             )
             or 0
         )
@@ -1848,7 +1906,7 @@ class MemoryService:
             if row.topic_id
             else None
         )
-        excerpt = self._latest_excerpt(session, row.id)
+        excerpt = self._latest_excerpt(session, row.id, owner)
         return {
             "id": row.id,
             "topic_id": row.topic_id,
@@ -1856,7 +1914,9 @@ class MemoryService:
             "title": row.title,
             "is_favorite": row.is_favorite,
             "visibility": row.visibility,
-            "last_recorded_at": row.last_material_at,
+            "last_recorded_at": row.last_material_at if owner else max(
+                (fragment.recorded_at for fragment in fragments), default=None,
+            ),
             "created_at": row.created_at,
             "fragment_count": len(fragments),
             "attachment_count": attachment_count,

@@ -23,6 +23,9 @@ from app.models.base import Base
 class MemoryFragment(Base):
     __tablename__ = "t_memory_fragment"
     __table_args__ = (
+        # [新增] 隐私标记目前只用于录音。对象隔离检查也需要查到历史引用。
+        CheckConstraint("NOT is_private OR source_type = 'audio'", name="ck_memory_fragment_audio_privacy"),
+        Index("idx_memory_fragment_source_privacy", "source_asset_id", "is_private"),
         PrimaryKeyConstraint("id", name="t_memory_fragment_pkey"),
         UniqueConstraint("session_id", "sequence_no", name="uq_t_memory_fragment_session_sequence"),
         # 软删除的片段仍保留请求键，防止旧请求重新创建素材。
@@ -82,6 +85,10 @@ class MemoryFragment(Base):
         nullable=True,
         comment="来源文件对象ID",
     )
+    is_private = Column(
+        Boolean, nullable=False, server_default=text("false"), comment="隐私录音，仅会话所有者可见",
+    )
+    wish_external_scope = Column(String(64), comment="本人授权的外部心愿处理配置指纹")
     content_text = Column(
         Text, nullable=True, comment="用户直接提供的文字内容，文件对象通过来源字段关联"
     )

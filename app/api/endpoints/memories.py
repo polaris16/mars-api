@@ -283,7 +283,11 @@ def _save_material_with_extraction(
     def enqueue(fragment: MemoryFragment) -> None:
         nonlocal job_id, created, skip_reason, enqueue_called
         enqueue_called = True
-        if db.get(MemorySession, session_id).visibility is not None:
+        memory = db.get(MemorySession, session_id)
+        if memory.visibility is not None or (
+            extraction.settings.ai_wish_enabled and fragment.source_type == "audio"
+            and memory.owner_user_id == user.id
+        ):
             skip_reason = MemoryPipelineService(extraction.settings).prepare(
                 db, user, fragment, body.allow_external_processing, body.transcript_segments,
                 source_origin=getattr(body, "source_origin", None),

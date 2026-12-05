@@ -3,17 +3,18 @@
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import BigInteger, cast, func, select
 
 from app.core.config import get_settings
 from app.models import (
-    AIProcessingJob, MemoryContributor, MemoryFragment, MemoryInterviewQuestion,
+    AIProcessingJob, MediaAsset, MemoryContributor, MemoryFragment, MemoryInterviewQuestion,
     MemoryInterviewReference, MemorySession,
 )
 from app.schemas.memory import SessionCreate
 from app.services.memory_extraction_service import MemoryExtractionService
 from app.services.memory_service import MemoryService
 from app.services.memory_versions import active_draft, current_source, fingerprint
+from app.services.upload_verification import CONFIRMED_UPLOAD_STATES
 
 GENERATE = "generate_interview_question"
 SUMMARIZE = "summarize_interview_answer"
@@ -21,6 +22,8 @@ JOB_TYPES = (GENERATE, SUMMARIZE)
 OPEN = ("pending", "in_progress")
 ACTIVE = ("queued", "processing")
 MAX_ROUNDS = 3
+# [新增] 历史手选片段限制不适用于家人点题的完整快照。
+MAX_MANUAL_FRAGMENTS = 20
 
 
 def now():
@@ -55,6 +58,19 @@ def jobs(root_id):
     )
 
 
+# [新增] 完成状态查询和移动端重开均取最新一次点题首轮任务。
+def latest_family_job(db, root_id, prompt_id):
+    return db.scalar(
+        jobs(root_id)
+        .where(
+            AIProcessingJob.job_type == GENERATE,
+            cast(AIProcessingJob.input_payload["prompt_id"].as_string(), BigInteger) == prompt_id,
+        )
+        .order_by(AIProcessingJob.id.desc())
+        .limit(1)
+    )
+
+
 def question_query(root_id):
     return select(MemoryInterviewQuestion).where(
         MemoryInterviewQuestion.root_session_id == root_id,
@@ -71,9 +87,11 @@ def references(db, question_id, role=None):
     return list(db.scalars(query.order_by(MemoryInterviewReference.role, MemoryInterviewReference.position)))
 
 
-def fragments(db, session_id, owner_id, fragment_ids):
+# [删除-旧] def fragments(db, session_id, owner_id, fragment_ids):
+def fragments(db, session_id, owner_id, fragment_ids, *, surviving_family_sources=False):
     """只选择当前会话中本人提供的有效片段。"""
-    found = list(db.scalars(
+    # [修改] 家人点题的取材还需检查原录音和隐私状态。
+    query = (
         select(MemoryFragment)
         .join(MemoryContributor, MemoryContributor.id == MemoryFragment.contributor_id)
         .where(
@@ -82,8 +100,18 @@ def fragments(db, session_id, owner_id, fragment_ids):
             MemoryContributor.account_user_id == owner_id, MemoryContributor.is_del.is_(False),
         )
         .order_by(MemoryFragment.sequence_no, MemoryFragment.id)
-    ))
-    if len(found) != len(fragment_ids):
+    )
+    if surviving_family_sources:
+        query = query.join(MediaAsset, MediaAsset.id == MemoryFragment.source_asset_id).where(
+            MemoryFragment.source_type == "audio", MemoryFragment.is_private.is_(False),
+            MemoryContributor.contributor_type == "owner",
+            MediaAsset.uploaded_by_user_id == owner_id, MediaAsset.is_del.is_(False),
+            MediaAsset.media_type == "audio", MediaAsset.purpose.in_(("source", "recording")),
+            MediaAsset.upload_status.in_(CONFIRMED_UPLOAD_STATES),
+        )
+    found = list(db.scalars(query))
+    # 点题补跑可在原快照中只取剩余有效来源。Worker 正式处理仍检查其选定范围。
+    if not surviving_family_sources and len(found) != len(fragment_ids):
         raise missing()
     return found
 
@@ -219,7 +247,8 @@ def request_generation(
             if previous.input_payload["request_hash"] != request_hash:
                 raise problem("interview_request_conflict")
             return previous
-    if not 1 <= len(ids) <= 20:
+    # [删除-旧] if not 1 <= len(ids) <= 20:
+    if not ids or (prompt_id is None and len(ids) > MAX_MANUAL_FRAGMENTS):
         raise problem("interview_fragment_count", 422)
     rows = fragments(db, root.id, root.owner_user_id, ids)
     manifest = selection_versions(db, rows)
@@ -243,7 +272,7 @@ def request_generation(
     return enqueue(db, root, GENERATE, {
         "fragment_ids": [row.id for row in rows], "source_session_id": root.id,
         "manifest": manifest, "request_hash": request_hash, "prompt_id": prompt_id,
-    }, key, allow_external=allow_external)
+    }, key, allow_external=allow_external, persist_blocked=prompt_id is not None)
 
 
 def selection_versions(db, rows):
@@ -383,6 +412,7 @@ def retry(db, owner_id, job_id, body, request_key):
                 raise problem("interview_request_conflict")
             return job_view(previous)
         payload = dict(original.input_payload)
+        family_job = original.job_type == GENERATE and payload.get("prompt_id") is not None
         if original.job_type == SUMMARIZE:
             question = db.scalar(question_query(root.id).where(
                 MemoryInterviewQuestion.id == payload["question_id"]
@@ -399,7 +429,9 @@ def retry(db, owner_id, job_id, body, request_key):
                 raise problem("interview_job_not_retryable")
         else:
             question = None
-            if original.status != "failed" or body.fragment_ids is not None:
+            # [删除-旧] if original.status != "failed" or body.fragment_ids is not None:
+            retryable = original.status == "failed" or (family_job and original.status == "cancelled")
+            if not retryable or body.fragment_ids is not None:
                 raise problem("interview_job_not_retryable")
             if open_generation(db, root.id):
                 raise problem("interview_already_open")
@@ -409,7 +441,13 @@ def retry(db, owner_id, job_id, body, request_key):
             if replacement:
                 raise problem("interview_job_not_current")
         source_story = story(db, payload["source_session_id"], owner_id)
-        rows = fragments(db, source_story.id, owner_id, payload["fragment_ids"])
+        # [删除-旧] rows = fragments(db, source_story.id, owner_id, payload["fragment_ids"])
+        rows = fragments(
+            db, source_story.id, owner_id, payload["fragment_ids"],
+            surviving_family_sources=family_job,
+        )
+        if not rows:
+            raise problem("interview_no_eligible_recordings")
         payload.update(fragment_ids=[row.id for row in rows], manifest=selection_versions(db, rows),
                        retry_of_job_id=job_id, retry_request_hash=request_hash)
         job = enqueue(db, root, original.job_type, payload, key,
