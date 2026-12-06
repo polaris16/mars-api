@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.models import (
     BenefitServiceVersion,
     BenefitStaff,
@@ -26,13 +27,16 @@ from app.services.benefit_common import (
 )
 from app.services.product_media import (
     CONFIRMED,
+    MEIKE_IMAGE_ROOT,
+    PARTNER_PHOTO,
     authorize_upload,
     complete_upload,
     image_link,
     owned_image,
 )
 
-PHOTO = "partner_photo"
+PHOTO = PARTNER_PHOTO
+PHOTO_PREFIX = f"{MEIKE_IMAGE_ROOT}/service/default/companine"
 IDENTITY = "partner_identity"
 EDITABLE = {"draft", "rejected"}
 PROFILE_FIELDS = (
@@ -230,12 +234,16 @@ def submit_profile(ctx):
 def issue_upload(ctx, body, storage, *, side=None):
     with ctx.db.begin():
         _require_editable(partner_for_user(ctx, lock=True, required=bool(side)))
+        # [修改] 公开展示照走统一图像目录，审核证件使用其原有存储。
+        target = storage if side else storage.for_target(
+            get_settings().object_storage_meike_target_code or None
+        )
         result = authorize_upload(
             ctx,
-            storage,
+            target,
             body,
             IDENTITY if side else PHOTO,
-            namespace="youth-partners",
+            namespace="youth-partners" if side else PHOTO_PREFIX,
             scope=f"{side}/" if side else "",
         )
         return {

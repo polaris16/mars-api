@@ -28,6 +28,7 @@ from app.services.upload_verification import (
 )
 
 PRODUCT_IMAGE = "product_reference"
+PARTNER_PHOTO = "partner_photo"
 PERSON_IMAGE = "experience_source"
 GENERATED_IMAGE = "experience_generated"
 # [删除-旧] CONFIRMED = ("uploaded", "attached")
@@ -36,15 +37,19 @@ RUNNING = ("queued", "processing")
 OUTPUT_TYPE = "image/jpeg"
 MAX_IMAGE_PIXELS = 24_000_000
 # [新增] 商品原图和临时试穿照使用独立前缀，便于单独保留或清理。
-PRODUCT_ORIGINAL_PREFIX = "meike/eshop/default/product"
-PERSON_ORIGINAL_PREFIX = "meike/eshop/temp/try-on"
+MEIKE_IMAGE_ROOT = "meike"
+PRODUCT_ORIGINAL_PREFIX = f"{MEIKE_IMAGE_ROOT}/eshop/default/product"
+PERSON_ORIGINAL_PREFIX = f"{MEIKE_IMAGE_ROOT}/eshop/temp/try-on"
+PRODUCT_RESULT_PREFIX = f"{MEIKE_IMAGE_ROOT}/eshop/try-on/results"
 PERSON_UPLOAD_PREFIX = f"{PERSON_ORIGINAL_PREFIX}/uploads"
 PERSON_RETENTION_DAYS = 7
 
 
 def product_storage(storage):
-    """只为产品目录和体验选择单独配置的存储目标。"""
-    target = get_settings().product_experience_storage_target
+    """优先使用统一图像目标，兼容已有的产品体验目标配置。"""
+    settings = get_settings()
+    # [删除-旧] target = get_settings().product_experience_storage_target
+    target = settings.object_storage_meike_target_code or settings.product_experience_storage_target
     return storage.for_target(target or None)
 
 
@@ -240,7 +245,7 @@ def complete_upload(ctx, asset_id: int, purpose: str, storage, *, include_link=T
         row.width_px, row.height_px = width, height
         if canonical is None:
             row.upload_status, row.uploaded_at, row.purge_after = "uploaded", now_utc(), None
-            if purpose == PRODUCT_IMAGE:
+            if purpose in {PRODUCT_IMAGE, PARTNER_PHOTO}:
                 row.origin_url = verification.storage.origin_url(row.object_key)
             elif purpose == PERSON_IMAGE and row.object_key.startswith(f"{PERSON_UPLOAD_PREFIX}/"):
                 row.purge_after = row.uploaded_at + timedelta(days=PERSON_RETENTION_DAYS)

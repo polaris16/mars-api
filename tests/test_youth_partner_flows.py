@@ -3,17 +3,21 @@
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
 from io import BytesIO
+from json import dumps
 from logging import LogRecord
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from PIL import Image
+from pydantic import SecretStr
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.db.database import get_db
 from app.main import MockStorageAccessFilter, app
-from app.models import BenefitBalance, BenefitOrderEvent, YouthPartnerIdentityAccess
+from app.models import BenefitBalance, BenefitOrderEvent, MediaAsset, YouthPartnerIdentityAccess
 from app.services import youth_partner_bookings, youth_partner_schedule
+from app.services.youth_partner_profiles import PHOTO_PREFIX
 from test_benefit_flows import FULFILL, OPS, USER, benefits, configure, send
 from test_user_relationships import client
 
@@ -175,6 +179,13 @@ def prepare(benefits, *, mixed=False):
 
 
 def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "object_storage_meike_target_code", "meike-test")
+    monkeypatch.setattr(
+        settings,
+        "object_storage_v2_targets",
+        SecretStr(dumps({"meike-test": {"mode": "mock", "region": "local", "bucket": "demo"}})),
+    )
     client, admin, customer, partner, balance, location, location_path, partner_id, start = prepare(
         benefits
     )
@@ -184,6 +195,16 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
     path = f"{base}/youth-partners?location_id={location['id']}"
     candidates = send(client, "GET", path, customer)["items"]
     assert len(candidates) == 1 and candidates[0]["partner_id"] == partner_id
+    assert client.get(candidates[0]["photo"]["image_url"]).status_code == 200
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        photo = db.scalar(select(MediaAsset).where(MediaAsset.purpose == "partner_photo"))
+        assert photo.storage_target_code == "meike-test"
+        assert photo.object_key.startswith(f"{PHOTO_PREFIX}/")
+        identity_photos = db.scalars(
+            select(MediaAsset).where(MediaAsset.purpose == "partner_identity")
+        ).all()
+        assert len(identity_photos) == 2
+        assert all(asset.storage_target_code is None for asset in identity_photos)
     assert candidates[0]["rating_count"] == 0 and candidates[0]["availability_label"] == "tomorrow"
     slots_url = f"{base}/youth-partners/{partner_id}/slots?location_id={location['id']}"
     slot = send(client, "GET", slots_url, customer)["slots"][0]

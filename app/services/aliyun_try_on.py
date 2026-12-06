@@ -47,9 +47,10 @@ def _public_https_host(url: str) -> str | None:
 
 
 def is_configured(settings: Settings) -> bool:
-    if settings.product_experience_storage_target:
+    code = settings.object_storage_meike_target_code or settings.product_experience_storage_target
+    if code:
         target = ObjectStorageService.configured_targets(settings).get(
-            settings.product_experience_storage_target, {}
+            code, {}
         )
         storage_ready = (
             target.get("mode") == "s3"

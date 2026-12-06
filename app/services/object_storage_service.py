@@ -509,7 +509,9 @@ class ObjectStorageService:
         }
 
     # Worker 将已生成的成图写入后端分配的不可覆盖对象键。
-    def write_generated_image(self, key: str, data: bytes, content_type: str) -> None:
+    def write_generated_image(
+        self, key: str, data: bytes, content_type: str, *, private: bool = False
+    ) -> None:
         try:
             if self.mode == "mock":
                 path = self._local_path(key)
@@ -522,6 +524,8 @@ class ObjectStorageService:
                 return
             if self.sts is not None:
                 headers = {"Content-Type": content_type, "x-oss-forbid-overwrite": "true"}
+                if private:
+                    headers["x-oss-object-acl"] = "private"
                 url = self.sts.sign_url("PUT", key, 120, headers=headers)
             else:
                 headers = {"Content-Type": content_type, "If-None-Match": "*"}

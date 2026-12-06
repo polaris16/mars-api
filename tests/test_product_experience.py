@@ -38,6 +38,7 @@ from app.services.product_media import (
     OUTPUT_TYPE,
     PERSON_UPLOAD_PREFIX,
     PRODUCT_ORIGINAL_PREFIX,
+    PRODUCT_RESULT_PREFIX,
     decode_image,
     encode_jpeg,
 )
@@ -605,6 +606,8 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
         key = object_key(request.full_url)
         if request.get_method() == "PUT":
             assert request.get_header("X-oss-forbid-overwrite") == "true"
+            if key.startswith(f"{PRODUCT_RESULT_PREFIX}/"):
+                assert request.get_header("X-oss-object-acl") == "private"
             assert key not in cloud_objects
             cloud_objects[key] = request.data
             writes.append(key)
@@ -619,8 +622,11 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
     monkeypatch.setattr(object_storage_service, "urlopen", oss_request)
     settings = get_settings()
     monkeypatch.setattr(settings, "object_storage_v2_targets", SecretStr(dumps({"oss-test": target})))
-    monkeypatch.setattr(settings, "product_experience_storage_target", "oss-test")
-    monkeypatch.setattr(settings, "product_experience_demo_prefix", "demo/product-experience/v1")
+    monkeypatch.setattr(settings, "object_storage_meike_target_code", "oss-test")
+    monkeypatch.setattr(settings, "product_experience_storage_target", "old-target")
+    monkeypatch.setattr(
+        settings, "product_experience_demo_prefix", "meike/eshop/default/try-on-demo"
+    )
     storage = ObjectStorageService("http://testserver")
 
     with _database() as db:
@@ -738,7 +744,7 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
     ready = send(client, "GET", f"{route}/{real_job['preview_id']}", owner)
     assert ready["status"] == "succeeded"
     assert object_key(ready["preview_url"]) in cloud_objects
-    assert not object_key(ready["preview_url"]).startswith(f"{PERSON_UPLOAD_PREFIX}/")
+    assert object_key(ready["preview_url"]).startswith(f"{PRODUCT_RESULT_PREFIX}/")
 
     with _database() as db, db.begin():
         asset = db.get(MediaAsset, photo["photo_id"])

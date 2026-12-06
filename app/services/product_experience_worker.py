@@ -28,6 +28,7 @@ from app.services.product_media import (
     OUTPUT_TYPE,
     PERSON_IMAGE,
     PRODUCT_IMAGE,
+    PRODUCT_RESULT_PREFIX,
     decode_image,
     encode_jpeg,
     read_verified_image,
@@ -202,7 +203,11 @@ def _stage_objects(db, storage, claim, images):
         round_row, job, now = run
         rows = []
         for name, (data, _) in zip(("preview", "output"), images, strict=True):
-            key = f"product-experience/{round_row.owner_user_id}/jobs/{job.id}/{job.lease_token.hex}/{name}.jpg"
+            # [修改] 用户生成图单独保留，和临时原照使用不同目录。
+            key = (
+                f"{PRODUCT_RESULT_PREFIX}/{round_row.owner_user_id}/jobs/"
+                f"{job.id}/{job.lease_token.hex}/{name}.jpg"
+            )
             row = new_row(
                 MediaAsset,
                 None,
@@ -278,6 +283,12 @@ def run_next_preview(db, storage) -> bool:
         if inputs is None:
             return True
         photo, reference, provider, mode = inputs
+        output_storage = storage.for_asset(photo) if photo.storage_target_code else storage
+        if (
+            output_storage.sts is not None
+            and not settings.product_experience_private_oss_uploads_enabled
+        ):
+            raise HTTPException(503, detail="用户换装成图存储尚未通过私有访问验收")
         # [删除-旧] if provider != "mock":
         #     raise HTTPException(503, detail="处理提供方未配置")
         # images = _mock_images(photo, reference, storage)
@@ -292,12 +303,11 @@ def run_next_preview(db, storage) -> bool:
             raise HTTPException(503, detail="处理提供方未配置")
         if any(len(data) > MAX_UPLOAD_BYTES for data, _ in images):
             raise HTTPException(422, detail="生成图超出处理上限")
-        output_storage = storage.for_asset(photo) if photo.storage_target_code else storage
         staged = _stage_objects(db, output_storage, claim, images)
         if staged is None:
             return True
         for (_, key), (data, _) in zip(staged, images, strict=True):
-            output_storage.write_generated_image(key, data, OUTPUT_TYPE)
+            output_storage.write_generated_image(key, data, OUTPUT_TYPE, private=True)
         _publish(db, claim, staged, images, provider_request_id)
     except HTTPException as exc:
         LOGGER.info("Product preview %s failed with status %s", claim[0], exc.status_code)

@@ -55,6 +55,9 @@ def configure_benefit_database(engine, monkeypatch, media_root):
         settings, "benefit_crypto_keys", SecretStr("1:" + urlsafe_b64encode(b"x" * 32).decode())
     )
     monkeypatch.setattr(settings, "object_storage_mode", "mock")
+    monkeypatch.setattr(settings, "object_storage_meike_target_code", "")
+    monkeypatch.setattr(settings, "product_experience_storage_target", "")
+    monkeypatch.setattr(settings, "product_experience_demo_prefix", "")
     monkeypatch.setattr(settings, "object_storage_mock_directory", str(media_root))
     tables = [
         table
