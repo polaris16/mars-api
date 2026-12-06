@@ -778,7 +778,10 @@ class MemoryService:
                 MediaAsset.media_type == body.media_type,
                 MediaAsset.expected_size_bytes == body.size_bytes,
                 MediaAsset.expected_sha256 == digest,
-                MediaAsset.object_key.startswith(prefix, autoescape=True),
+                or_(
+                    MediaAsset.object_key.startswith(prefix, autoescape=True),
+                    MediaAsset.object_key.startswith(f"meike/{prefix}", autoescape=True),
+                ),
                 MediaAsset.storage_target_code == target_code,
                 MediaAsset.upload_status == "pending_upload",
                 MediaAsset.upload_expires_at > datetime.now(timezone.utc),
@@ -794,7 +797,7 @@ class MemoryService:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
         return {
             "asset_id": pending.id,
-            "representative_client_file_id": uuid.UUID(hex=pending.object_key[len(prefix) :]),
+            "representative_client_file_id": uuid.UUID(hex=pending.object_key.rsplit("-", 1)[-1]),
             "expires_at": expires_at,
         }
 
@@ -837,7 +840,7 @@ class MemoryService:
         if asset.storage_target_code is None:
             return False
         if source:
-            return asset.object_key.split("/")[4:6] == [str(memory.id), "0"]
+            return asset.object_key.removeprefix("meike/").split("/")[4:6] == [str(memory.id), "0"]
         primary = memory.storage_target_code
         return primary is not None and asset.storage_target_code in (
             primary, *get_settings().object_storage_v2_fallbacks.get(primary, [])
@@ -951,7 +954,10 @@ class MemoryService:
                             "operation_replay": True,
                         }
                 attempt = session.scalar(
-                    select(MediaAsset).where(MediaAsset.object_key == batch_key).with_for_update()
+                    select(MediaAsset)
+                    .where(MediaAsset.object_key.in_((batch_key, f"meike/{batch_key}")))
+                    .order_by(MediaAsset.id)
+                    .with_for_update()
                 )
                 if attempt is not None:
                     if attempt.uploaded_by_user_id != user_id:
@@ -994,6 +1000,7 @@ class MemoryService:
                 f"users/{user_id}/{body.purpose}/scope/{memory.id}/"
                 f"{body.fragment_id or 0}/{uuid.uuid4().hex}"
             )
+            key = storage.meike_user_key(key)
             asset = MediaAsset(
                 uploaded_by_user_id=user_id,
                 purpose=body.purpose,
@@ -1032,7 +1039,7 @@ class MemoryService:
     #         raise UploadItemError(409, "上传授权已失效或素材状态不可确认", code=code)
 
     def _check_upload_scope(self, session: Session, user: User, key: str, *, lock: bool) -> None:
-        parts = key.split("/")
+        parts = key.removeprefix("meike/").split("/")
         if len(parts) < 4 or parts[3] != "scope":
             return
         try:
@@ -1059,7 +1066,8 @@ class MemoryService:
         self, session: Session, asset: MediaAsset, expected_key: str
     ) -> MediaAsset:
         if asset.purpose != "attachment" or (
-            asset.upload_status not in CONFIRMED_UPLOAD_STATES and asset.object_key != expected_key
+            asset.upload_status not in CONFIRMED_UPLOAD_STATES
+            and asset.object_key.removeprefix("meike/") != expected_key.removeprefix("meike/")
         ):
             raise UploadItemError(404, "此素材不可用于该附件上传", code="asset_unavailable")
         if asset.upload_status == "failed" and asset.content_sha256 and asset.size_bytes:
@@ -1098,7 +1106,10 @@ class MemoryService:
             if source_upload_id is not None:
                 self._require_source_owner(memory, role)
                 expected = f"users/{user_id}/{asset.purpose}/scope/{memory.id}/0/source-v2-{source_upload_id.hex}"
-                matches = asset.purpose in {"recording", "source"} and asset.object_key == expected
+                matches = (
+                    asset.purpose in {"recording", "source"}
+                    and asset.object_key.removeprefix("meike/") == expected
+                )
             else:
                 matches = asset.purpose == "attachment"
             if not matches or not self._asset_matches_story(asset, memory, source=source_upload_id is not None):

@@ -63,6 +63,16 @@ class ObjectStorageService:
     def mode(self) -> str:
         return self.settings.object_storage_mode
 
+    def meike_user_key(self, key: str) -> str:
+        """在 Meike 命名的云存储目标下为新用户素材加统一根目录。"""
+        if (
+            self.mode == "s3"
+            and self.target_code
+            and self.target_code == self.settings.object_storage_meike_target_code
+        ):
+            return f"meike/{key}"
+        return key
+
     @property
     def provider(self) -> str:
         return "mock" if self.mode == "mock" else self.settings.object_storage_provider

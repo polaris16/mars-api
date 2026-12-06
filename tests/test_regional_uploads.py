@@ -38,8 +38,10 @@ STS_TARGET = {
 
 
 @pytest.mark.parametrize("flat_env", [False, True])
-def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch, flat_env):
+@pytest.mark.parametrize("meike_target", [False, True])
+def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch, flat_env, meike_target):
     configure(monkeypatch, {} if flat_env else {"east": STS_TARGET})
+    monkeypatch.setattr(get_settings(), "object_storage_meike_target_code", "east" if meike_target else "")
     if flat_env:
         values = {
             "OBJECT_STORAGE_V2_ALIYUN_TARGET_CODE": "east",
@@ -137,7 +139,8 @@ def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch, flat_
     )
     assert credentials["Expiration"]
     staging = grant["object_key"]
-    assert staging.startswith("sts-staging/")
+    root = "meike/users/" if meike_target else "users/"
+    assert staging.startswith(f"sts-staging/{root}")
     assert statements == [
         {
             "Effect": "Allow",
@@ -157,6 +160,8 @@ def test_aliyun_sts_is_scoped_to_each_staging_key(memory_api, monkeypatch, flat_
     assert duplicate["asset_id"] == grant["asset_id"] and "authorization" not in duplicate
     assert len(statements) == 1
 
+    # 启用 Meike 目录前已签发的上传仍使用原对象键续传。
+    monkeypatch.setattr(get_settings(), "object_storage_meike_target_code", "east")
     replay = client.post(
         f"{base}/batch", headers=owner, json={"items": [item], "duplicate_mode": "ask"}
     )

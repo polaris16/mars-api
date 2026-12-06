@@ -763,7 +763,11 @@ def authorize_media(db, actor, prompt_id, body, storage):
     with db.begin():
         row = _prompt(db, actor, prompt_id, lock=True)
         _assert_draft(row)
-        asset = db.scalar(select(MediaAsset).where(MediaAsset.object_key == key))
+        asset = db.scalar(
+            select(MediaAsset)
+            .where(MediaAsset.object_key.in_((key, f"meike/{key}")))
+            .order_by(MediaAsset.id)
+        )
         if asset is not None:
             if asset.is_del:
                 raise _missing()
@@ -806,7 +810,7 @@ def authorize_media(db, actor, prompt_id, body, storage):
                 storage_region=target.region,
                 bucket_name=target.bucket,
                 storage_target_code=target.target_code,
-                object_key=key,
+                object_key=target.meike_user_key(key),
                 original_filename=body.filename,
                 content_type=body.content_type,
                 expected_size_bytes=body.size_bytes,
@@ -824,10 +828,11 @@ def authorize_media(db, actor, prompt_id, body, storage):
 
 
 def _media_asset(db, actor, prompt_id, body, *, lock=False):
+    key = _key(actor, prompt_id, body.client_file_id)
     stmt = select(MediaAsset).where(
         MediaAsset.id == body.asset_id,
         MediaAsset.uploaded_by_user_id == actor,
-        MediaAsset.object_key == _key(actor, prompt_id, body.client_file_id),
+        MediaAsset.object_key.in_((key, f"meike/{key}")),
         MediaAsset.purpose == MEDIA_PURPOSE,
         MediaAsset.is_del.is_(False),
     )
