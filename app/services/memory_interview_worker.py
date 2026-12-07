@@ -15,6 +15,7 @@ from app.services.memory_extraction_service import MemoryExtractionService, _bou
 from app.services.memory_validation_queue import lock_owner
 from app.services.memory_versions import decode_paragraphs, fingerprint, paragraph_reference, source_narration
 from app.services.text_extraction_model import ExtractionError
+from app.services.topic_service import create_private_topic
 
 WAIT_LIMIT = timedelta(minutes=15)
 WAIT_INTERVAL = timedelta(seconds=10)
@@ -297,7 +298,10 @@ class MemoryInterviewWorker:
         elif not body:
             self._finish(db, job, "succeeded", outcome="no_question")
         else:
+            topic = create_private_topic(db, "ai_follow_up", root.owner_user_id, body, body,
+                                         actor=root.owner_user_id)
             question = MemoryInterviewQuestion(
+                topic_id=topic.id,
                 root_session_id=root.id, parent_question_id=parent.id if parent else None,
                 round_no=parent.round_no + 1 if parent else 1, generation_job_id=job.id,
                 source_fingerprint=signature, question_text=body,

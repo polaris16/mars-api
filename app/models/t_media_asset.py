@@ -30,8 +30,13 @@ class MediaAsset(Base):
         CheckConstraint(
             f"purpose IN ('recording', 'source', 'attachment', {PRODUCT_IMAGE_PURPOSES}, "
             # [删除-旧] f"{PARTNER_IMAGE_PURPOSES}, 'user_avatar', 'family_prompt_media')",
-            f"{PARTNER_IMAGE_PURPOSES}, 'user_avatar', 'family_prompt_media', 'wish_achievement_photo')",
+            f"{PARTNER_IMAGE_PURPOSES}, 'user_avatar', 'family_prompt_media', "
+            "'wish_achievement_photo', 'topic_media')",
             name="ck_t_media_asset_purpose",
+        ),
+        CheckConstraint(
+            "purpose <> 'topic_media' OR media_type IN ('image', 'video', 'audio')",
+            name="ck_media_asset_topic_media_type",
         ),
         CheckConstraint(
             "purpose <> 'family_prompt_media' OR media_type IN ('image', 'video')",

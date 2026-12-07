@@ -2,6 +2,7 @@
 
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index
 from sqlalchemy import SmallInteger, String, Text, text
+from sqlalchemy.orm import relationship
 
 from app.models.base import AuditFields, Base
 
@@ -46,6 +47,11 @@ class MemoryInterviewQuestion(AuditFields, Base):
     )
 
     id = Column(BigInteger, primary_key=True, autoincrement=True, comment="问题 ID")
+    topic_id = Column(
+        BigInteger, ForeignKey("t_topic.id", name="fk_interview_question_topic"), nullable=False,
+        unique=True, comment="统一话题ID",
+    )
+    topic = relationship("Topic", lazy="selectin")
     root_session_id = Column(
         BigInteger, ForeignKey("t_memory_session.id", ondelete="CASCADE"), nullable=False,
         comment="访谈所关联的最初故事会话 ID",

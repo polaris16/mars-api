@@ -83,6 +83,8 @@ class PromptMedia(BaseModel):
 
 
 class PromptView(BaseModel):
+    topic_id: int
+    media_count: int
     id: int
     title: str
     message: str | None

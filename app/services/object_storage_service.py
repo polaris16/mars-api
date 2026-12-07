@@ -73,6 +73,11 @@ class ObjectStorageService:
             return f"meike/{key}"
         return key
 
+    def require_private_topic_upload(self) -> None:
+        """仅在部署方已验证真实目标的私有读权限后开放上传。"""
+        if self.mode != "mock" and not self.settings.object_storage_private_topic_uploads_enabled:
+            raise HTTPException(503, "私有话题存储尚未启用")
+
     @property
     def provider(self) -> str:
         return "mock" if self.mode == "mock" else self.settings.object_storage_provider

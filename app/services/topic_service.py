@@ -1,15 +1,42 @@
 """[新增] 当前用户的系统话题推荐业务逻辑。"""
 
-from sqlalchemy import case, exists, func, literal, or_, select, update
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import and_, case, exists, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models import InterestDomain, Topic, TopicInterest, TopicParticipant, User, UserInterest
+from app.models import (
+    FamilyPrompt, FamilyPromptPermission, InterestDomain, MediaAsset, MemoryInterviewQuestion,
+    MemorySession, Topic, TopicInterest, TopicParticipant, User, UserInterest,
+)
 from app.schemas.topic import (
     TopicCardResponse,
     TopicRecommendationResponse,
     TopicRecommendationSort,
 )
+from app.services.benefit_common import select_page
+from app.services.user_relationship_service import UserRelationshipService
+
+
+def create_private_topic(db, kind, audience, title, prompt, *, actor=None, enabled=True):
+    topic = Topic(
+        code=f"{kind}-{uuid4().hex}", title=title[:100], icon_key="image" if kind == "family_prompt" else "mic",
+        summary=prompt[:300], prompt=prompt, category=kind, source_kind=kind,
+        audience_user_id=audience, is_enabled=enabled, created_by=actor, updated_by=actor,
+    )
+    db.add(topic)
+    db.flush()
+    return topic
+
+
+def system_topics(user_id):
+    return or_(
+        Topic.source_kind == "system_popular",
+        and_(Topic.source_kind == "system_personal", Topic.audience_user_id == user_id),
+    )
 
 
 class TopicService:
@@ -18,12 +45,16 @@ class TopicService:
     @staticmethod
     def record_participation(session: Session, topic_id: int, user_id: int) -> None:
         """Record a first contribution within the caller's fragment transaction."""
+        topic = session.get(Topic, topic_id)
+        if topic is None or topic.source_kind != "system_popular":
+            return
         inserted_topic_id = session.scalar(
             insert(TopicParticipant)
             .from_select(
                 ["topic_id", "user_id", "created_by", "updated_by"],
                 select(Topic.id, literal(user_id), literal(user_id), literal(user_id)).where(
                     Topic.id == topic_id,
+                    Topic.source_kind == "system_popular",
                     Topic.is_enabled.is_(True),
                     Topic.is_del.is_(False),
                 ),
@@ -71,8 +102,9 @@ class TopicService:
         sort: TopicRecommendationSort = "default",
     ) -> TopicRecommendationResponse:
         """分页读取兴趣匹配话题及通用话题，兴趣话题优先展示。"""
-        interest_match = self._interest_match(user.id)
+        interest_match = or_(self._interest_match(user.id), Topic.source_kind == "system_personal")
         available_topic_filter = (
+            system_topics(user.id),
             Topic.is_enabled.is_(True),
             Topic.is_del.is_(False),
             or_(interest_match, Topic.is_general.is_(True)),
@@ -108,23 +140,112 @@ class TopicService:
             rows = session.execute(query).all()
             page, page_size, total = 1, len(rows), len(rows)
 
-        items = [
-            TopicCardResponse(
-                id=topic.id,
-                title=topic.title,
-                icon_key=topic.icon_key,
-                summary=topic.summary,
-                prompt=topic.prompt,
-                category=topic.category,
-                life_stage=topic.life_stage,
-                participant_count=topic.participant_count,
-                recommendation_source=recommendation_source,
-            )
-            for topic, recommendation_source in rows
-        ]
+        items = [self.card(topic, recommendation_source) for topic, recommendation_source in rows]
         return TopicRecommendationResponse(
             items=items,
             page=page,
             page_size=page_size,
             total=total,
         )
+
+    @staticmethod
+    def card(topic, recommendation_source=None, prompt_id=None, question_id=None):
+        return TopicCardResponse(
+            id=topic.id, title=topic.title, icon_key=topic.icon_key, summary=topic.summary,
+            prompt=topic.prompt, category=topic.category, life_stage=topic.life_stage,
+            participant_count=topic.participant_count, recommendation_source=recommendation_source,
+            source_kind=topic.source_kind, media_count=len(topic.media_asset_ids or []),
+            family_prompt_id=prompt_id, interview_question_id=question_id,
+        )
+
+    @staticmethod
+    def visible_query(actor, *, catalog=False):
+        prompt, permission, question = FamilyPrompt, FamilyPromptPermission, MemoryInterviewQuestion
+        family = and_(
+            Topic.source_kind == "family_prompt", prompt.is_del.is_(False),
+            permission.is_del.is_(False), permission.revoked_at.is_(None),
+            UserRelationshipService.active_contact_exists(
+                prompt.recipient_user_id, prompt.sender_user_id, datetime.now(timezone.utc),
+                relationship_id=permission.source_relationship_id,
+            ),
+        )
+        if catalog:
+            family = and_(family, prompt.recipient_user_id == actor, prompt.status == "sent",
+                          prompt.completed_at.is_(None))
+        else:
+            family = and_(family, or_(
+                and_(prompt.recipient_user_id == actor, prompt.status == "sent"),
+                and_(prompt.sender_user_id == actor, prompt.status.in_(("draft", "sent"))),
+            ))
+        follow_up = and_(
+            Topic.source_kind == "ai_follow_up", Topic.audience_user_id == actor,
+            question.is_del.is_(False), MemorySession.is_del.is_(False),
+            MemorySession.owner_user_id == actor,
+            question.status.in_(("pending", "in_progress", "answered") if not catalog else ("pending", "in_progress")),
+        )
+        return (
+            select(Topic, prompt.id, question.id, func.coalesce(prompt.sent_at, Topic.created_at))
+            .outerjoin(prompt, prompt.topic_id == Topic.id)
+            .outerjoin(permission, permission.id == prompt.permission_id)
+            .outerjoin(question, question.topic_id == Topic.id)
+            .outerjoin(MemorySession, MemorySession.id == question.root_session_id)
+            .where(
+                Topic.is_del.is_(False),
+                or_(
+                    and_(Topic.is_enabled.is_(True), or_(system_topics(actor), follow_up)),
+                    family,
+                ),
+            )
+        )
+
+    def get_catalog(self, db, actor, source, page, size, *, paginate, sort):
+        query = self.visible_query(actor, catalog=True)
+        if source == "system":
+            query = query.where(system_topics(actor))
+        elif source != "all":
+            query = query.where(Topic.source_kind == source)
+        release_time = func.coalesce(FamilyPrompt.sent_at, Topic.created_at)
+        order = {
+            "default": release_time.desc(),
+            "title_asc": func.lower(Topic.title).asc(),
+            "title_desc": func.lower(Topic.title).desc(),
+            "participant_count_asc": Topic.participant_count.asc(),
+            "participant_count_desc": Topic.participant_count.desc(),
+        }[sort]
+        rows, page, size, total = select_page(
+            db, query.order_by(order, Topic.id.desc()), page, size,
+            paginate_results=paginate, scalar=False,
+        )
+        return TopicRecommendationResponse(
+            items=[self.card(topic, None, prompt_id, question_id) for topic, prompt_id, question_id, _ in rows],
+            page=page, page_size=size, total=total,
+        )
+
+    def detail(self, db, actor, topic_id, storage):
+        row = db.execute(self.visible_query(actor).where(Topic.id == topic_id)).one_or_none()
+        if row is None:
+            raise HTTPException(404, "话题不存在")
+        topic, prompt_id, question_id, _ = row
+        # 避免通用话题服务与记忆服务的模块循环依赖。
+        from app.services.memory_service import MemoryService
+
+        ids = topic.media_asset_ids or []
+        assets = {asset.id: asset for asset in db.scalars(select(MediaAsset).where(
+            MediaAsset.id.in_(ids), MediaAsset.is_del.is_(False),
+            MediaAsset.upload_status.in_(("uploaded", "attached")),
+        ))} if ids else {}
+        media = []
+        for asset_id in ids:
+            asset = assets.get(asset_id)
+            if asset is None:
+                continue
+            view = MemoryService._asset_response(asset, storage)
+            media.append({
+                "asset_id": asset.id, "media_type": asset.media_type, "content_type": asset.content_type,
+                "url": view.download_url, "url_expires_at": view.url_expires_at,
+                "duration_ms": asset.duration_ms, "width_px": asset.width_px, "height_px": asset.height_px,
+            })
+        return {
+            **self.card(topic, None, prompt_id, question_id).model_dump(),
+            "media_version": topic.media_version, "media": media,
+        }

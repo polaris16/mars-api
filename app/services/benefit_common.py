@@ -65,12 +65,13 @@ def page_data(items: list, page: int, size: int, total: int) -> dict:
 
 
 # 目录列表可先选出完整结果或当前页，再批量组装子项。
-def select_page(db: Session, statement, page: int, size: int, *, paginate_results: bool):
+def select_page(db: Session, statement, page: int, size: int, *, paginate_results: bool, scalar=True):
+    execute = db.scalars if scalar else db.execute
     if paginate_results:
         total = db.scalar(select(func.count()).select_from(statement.order_by(None).subquery()))
-        rows = db.scalars(statement.offset((page - 1) * size).limit(size)).all()
+        rows = execute(statement.offset((page - 1) * size).limit(size)).all()
         return rows, page, size, total
-    rows = db.scalars(statement).all()
+    rows = execute(statement).all()
     return rows, 1, len(rows), len(rows)
 
 

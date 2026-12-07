@@ -57,6 +57,8 @@ class InterviewJobView(BaseModel):
 
 
 class InterviewQuestionView(BaseModel):
+    topic_id: int
+    media_count: int
     id: int
     root_session_id: int
     parent_question_id: int | None

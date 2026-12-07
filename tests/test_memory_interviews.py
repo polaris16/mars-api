@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import update
 
-from app.models import AIProcessingJob
+from app.models import AIProcessingJob, Topic
 from app.services.memory_interview_service import GENERATE, SUMMARIZE, now
 from app.services.memory_interview_worker import MemoryInterviewWorker
 from app.services.memory_pipeline import MemoryPipelineService
@@ -181,6 +181,10 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     prompt, _ = send_prompt(client, VIEWER, permission.json()["id"], "小时候的家")
     family_url = f"{BASE}/{prompt}"
     session_id = client.post(f"{family_url}/start-recording", headers=OWNER).json()["session_id"]
+    catalog_url = "/api/topics/recommended?mode=catalog"
+    family_card, = client.get(catalog_url + "&source=family_prompt", headers=OWNER).json()["items"]
+    assert family_card["family_prompt_id"] == prompt
+    assert client.get(f"/api/recording-sessions/{session_id}", headers=OWNER).json()["topic_id"] == family_card["id"]
     _store_mock_audio(factory)
     saved = client.post(f"/api/recording-sessions/{session_id}/fragments", headers=OWNER,
                         json={"source_type": "audio", "source_asset_id": 25})
@@ -194,6 +198,15 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     process(factory, organize=1, job_type=GENERATE)
     question_id = job_view(client, job_id)["question_id"]
     url = f"{QUESTIONS}/{question_id}"
+    follow_up, = client.get(catalog_url + "&source=ai_follow_up", headers=OWNER).json()["items"]
+    assert follow_up["interview_question_id"] == question_id
+    with factory.begin() as db:
+        db.add(Topic(code="catalog-schema-test", title="故乡", summary="", prompt="说说您的故乡",
+                     icon_key="mic", category="test"))
+    system = client.get(catalog_url + "&source=system&paginate=false", headers=OWNER).json()["items"]
+    assert system and follow_up.keys() == family_card.keys() == system[0].keys()
+    assert client.get(f"/api/topics/{follow_up['id']}", headers=VIEWER).status_code == 404
+    assert client.get(f"/api/topics/{follow_up['id']}", headers=OWNER).json()["media"] == []
     answer = client.post(f"{url}/start-answer", headers=OWNER).json()["answer_session_id"]
     add_answer(client, answer, "我后来搬去了另外一条街。")
     assert client.get(f"/api/recording-sessions/{answer}/fragments", headers=VIEWER).status_code == 404

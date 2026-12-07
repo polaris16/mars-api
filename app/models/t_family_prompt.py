@@ -37,7 +37,7 @@ class FamilyPrompt(AuditFields, Base):
         UniqueConstraint("memory_session_id", name="uq_family_prompt_memory_session"),
         CheckConstraint(
             "(status = 'draft' AND sent_at IS NULL AND withdrawn_at IS NULL) OR "
-            "(status = 'sent' AND media_asset_id IS NOT NULL AND sent_at IS NOT NULL AND withdrawn_at IS NULL) OR "
+            "(status = 'sent' AND sent_at IS NOT NULL AND withdrawn_at IS NULL) OR "
             "(status = 'withdrawn' AND sent_at IS NOT NULL AND withdrawn_at IS NOT NULL)",
             name="ck_family_prompt_status",
         ),
@@ -75,6 +75,10 @@ class FamilyPrompt(AuditFields, Base):
     )
 
     id = Column(BigInteger, primary_key=True, comment="点题ID")
+    topic_id = Column(
+        BigInteger, ForeignKey("t_topic.id", name="fk_family_prompt_topic"), nullable=False,
+        unique=True, comment="统一话题ID",
+    )
     permission_id = Column(BigInteger, nullable=False, comment="本次使用的点题授权ID")
     recipient_user_id = Column(BigInteger, nullable=False, comment="点题接收者账号ID")
     sender_user_id = Column(BigInteger, nullable=False, comment="点题发送者账号ID")

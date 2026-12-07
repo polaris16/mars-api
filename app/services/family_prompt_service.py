@@ -15,6 +15,7 @@ from app.models import (
     MemoryContributor,
     MemoryFragment,
     MemorySession,
+    Topic,
     User,
     UserRelationship,
 )
@@ -26,6 +27,7 @@ from app.services import memory_interview_service as interviews
 # [删除-旧] from app.services.chat_service import _contact_groups, _lock_contact_group
 # [删除-旧] from app.services.memory_service import CONFIRMED_UPLOAD_STATES, MemoryService, UploadItemError
 from app.services.memory_service import MemoryService
+from app.services.topic_service import create_private_topic
 from app.services.upload_verification import (
     CONFIRMED_UPLOAD_STATES,
     UploadItemError,
@@ -242,6 +244,7 @@ def revoke_permission(db, actor, permission_id):
 
 def _card(db, row, actor, storage=None, *, detail=False):
     sender = db.get(User, row.sender_user_id)
+    topic = db.get(Topic, row.topic_id)
     result = {
         "id": row.id,
         "title": row.title,
@@ -249,6 +252,8 @@ def _card(db, row, actor, storage=None, *, detail=False):
         "status": row.status,
         "sent_at": row.sent_at,
         "sender": _person(sender),
+        "topic_id": topic.id,
+        "media_count": len(topic.media_asset_ids or []),
     }
     if actor == row.recipient_user_id:
         result.update(recording_status=_state(row), session_id=row.memory_session_id)
@@ -294,7 +299,12 @@ def create_prompt(db, actor, body):
             ):
                 raise _problem(409, "family_prompt_id_conflict", "同一请求标识已用于另一点题")
             return _card(db, row, actor), False
+        topic = create_private_topic(
+            db, "family_prompt", permission.recipient_user_id, body.title,
+            body.message or body.title, actor=actor, enabled=False,
+        )
         row = FamilyPrompt(
+            topic_id=topic.id,
             permission_id=permission.id,
             recipient_user_id=permission.recipient_user_id,
             sender_user_id=actor,
@@ -423,7 +433,7 @@ def detail_prompt(db, actor, prompt_id, storage):
 
 
 def _release(db, asset_id, actor, now):
-    asset = db.get(MediaAsset, asset_id) if asset_id is not None else None
+    asset = db.get(MediaAsset, asset_id, with_for_update=True) if asset_id is not None else None
     if asset is not None:
         asset.upload_status = "uploaded"
         asset.purge_after = now + timedelta(days=30)
@@ -448,7 +458,15 @@ def withdraw_prompt(db, actor, prompt_id):
                 row.is_del = True
             else:
                 row.status, row.withdrawn_at = "withdrawn", now
-            _release(db, row.media_asset_id, actor, now)
+            topic = db.get(Topic, row.topic_id, with_for_update=True)
+            if topic.media_asset_ids:
+                for asset_id in sorted(topic.media_asset_ids):
+                    _release(db, asset_id, actor, now)
+                topic.media_asset_ids = []
+                topic.media_version += 1
+            topic.is_enabled = False
+            topic.is_del = row.is_del
+            _stamp(topic, actor, now)
             _stamp(row, actor, now)
         return {"id": row.id, "deleted": True}
 
@@ -457,13 +475,11 @@ def send_prompt(db, actor, prompt_id):
     with db.begin():
         row = _prompt(db, actor, prompt_id, lock=True)
         if row.status == "draft":
-            asset = (
-                db.get(MediaAsset, row.media_asset_id) if row.media_asset_id is not None else None
-            )
-            if asset is None or asset.is_del or asset.upload_status != "attached":
-                raise _problem(409, "family_prompt_media_required", "请先确认照片或视频")
+            topic = db.get(Topic, row.topic_id, with_for_update=True)
             row.status, row.sent_at = "sent", _now()
+            topic.is_enabled = True
             _stamp(row, actor, row.sent_at)
+            _stamp(topic, actor, row.sent_at)
         elif row.status != "sent":
             raise _problem(409, "family_prompt_state_conflict", "点题已撤回")
         return _card(db, row, actor)
@@ -482,7 +498,7 @@ def start_recording(db, actor, prompt_id):
                 raise _problem(409, "recording_session_deleted", "点题关联的会话已删除")
             return {"session_id": memory.id, "recording_status": _state(row)}, False
         memory = MemoryService.insert_session(
-            db, actor, SessionCreate(title=row.title, visibility="private")
+            db, actor, SessionCreate(title=row.title, visibility="private", topic_id=row.topic_id)
         )
         row.started_at, row.memory_session_id = _now(), memory.id
         _stamp(row, actor, row.started_at)
@@ -763,6 +779,9 @@ def authorize_media(db, actor, prompt_id, body, storage):
     with db.begin():
         row = _prompt(db, actor, prompt_id, lock=True)
         _assert_draft(row)
+        topic = db.get(Topic, row.topic_id)
+        if topic.media_asset_ids and topic.media_asset_ids != [row.media_asset_id]:
+            raise _problem(409, "family_prompt_media_v2_required", "请使用话题媒体接口修改这组素材")
         asset = db.scalar(
             select(MediaAsset)
             .where(MediaAsset.object_key.in_((key, f"meike/{key}")))
@@ -823,6 +842,7 @@ def authorize_media(db, actor, prompt_id, body, storage):
             )
             db.add(asset)
             db.flush()
+        target.require_private_topic_upload()
         grant = MemoryService._signed_upload(asset, target)
     return {**grant, "status": "upload_required", "client_file_id": body.client_file_id}
 
@@ -882,6 +902,7 @@ def complete_media(db, actor, prompt_id, body, storage):
     #     raise HTTPException(422, "上传文件摘要与声明不符")
         # [修改] 服务事务外校验对象，同时保留点题支持的图片格式规则。
         verification = UploadVerification.from_asset(storage, asset, regional=True)
+        verification.storage.require_private_topic_upload()
         media_type = asset.media_type
         if body.upload_url and not verification.matches_receipt(body.upload_url):
             raise HTTPException(422, "上传回执与授权对象不符")
@@ -905,6 +926,9 @@ def complete_media(db, actor, prompt_id, body, storage):
         _assert_draft(row)
         require_pending_upload(asset)
         now = _now()
+        topic = db.get(Topic, row.topic_id, with_for_update=True)
+        if topic.media_asset_ids and topic.media_asset_ids != [row.media_asset_id]:
+            raise _problem(409, "family_prompt_media_v2_required", "请使用话题媒体接口修改这组素材")
         asset.size_bytes, asset.content_sha256, asset.uploaded_at = size, digest, now
         _stamp(asset, actor, now)
         if row.media_asset_id is not None and row.media_asset_id > asset.id:
@@ -912,6 +936,9 @@ def complete_media(db, actor, prompt_id, body, storage):
         else:
             _release(db, row.media_asset_id, actor, now)
             row.media_asset_id = asset.id
+            topic.media_asset_ids = [asset.id]
+            topic.media_version += 1
+            _stamp(topic, actor, now)
             asset.upload_status, asset.purge_after = "attached", None
             _stamp(row, actor, now)
         return _media_result(row, asset)

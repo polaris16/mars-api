@@ -21,6 +21,7 @@ from app.models import (
     MediaAsset,
     MemoryContributor,
     MemoryFragment,
+    MemoryInterviewQuestion,
     MemorySession,
     MemorySessionMember,
     Topic,
@@ -211,6 +212,7 @@ def client(monkeypatch) -> Generator[TestClient, None, None]:
                     Topic,
                     FamilyPromptPermission,
                     FamilyPrompt,
+                    MemoryInterviewQuestion,
                 )
             ],
         )

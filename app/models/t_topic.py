@@ -1,17 +1,22 @@
-"""系统维护的话题库模型。"""
+"""系统推荐、家人点题和 AI 延展共用的话题模型。"""
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
+    ForeignKey,
+    Index,
     Integer,
+    JSON,
     PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from app.models.base import Base
 
@@ -21,10 +26,42 @@ class Topic(Base):
     __table_args__ = (
         PrimaryKeyConstraint("id", name="t_topic_pkey"),
         UniqueConstraint("code", name="t_topic_code_key"),
-        {"comment": "系统话题库"},
+        CheckConstraint(
+            "source_kind IN ('system_popular', 'system_personal', 'family_prompt', 'ai_follow_up') "
+            "AND ((source_kind = 'system_popular') = (audience_user_id IS NULL))",
+            name="ck_topic_source_audience",
+        ),
+        CheckConstraint("media_version >= 0", name="ck_topic_media_version"),
+        CheckConstraint(
+            "cardinality(media_asset_ids) <= 9",
+            name="ck_topic_media_count",
+        ).ddl_if(dialect="postgresql"),
+        Index("idx_topic_media_asset_ids", "media_asset_ids", postgresql_using="gin").ddl_if(
+            dialect="postgresql"
+        ),
+        Index("idx_topic_audience_source", "audience_user_id", "source_kind"),
+        {"comment": "系统推荐、家人点题和 AI 延展话题"},
     )
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True, comment="话题ID")
+    id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+        comment="话题ID",
+    )
+    source_kind = Column(
+        String(24), nullable=False, server_default=text("'system_popular'"), comment="话题来源"
+    )
+    audience_user_id = Column(
+        BigInteger, ForeignKey("t_user.id", name="fk_topic_audience_user"), comment="私有话题目标用户ID"
+    )
+    media_asset_ids = Column(
+        ARRAY(BigInteger).with_variant(JSON, "sqlite"), nullable=False, default=list,
+        server_default=text("'{}'"), comment="按展示顺序排列的话题媒体ID数组",
+    )
+    media_version = Column(
+        Integer, nullable=False, server_default=text("0"), comment="话题媒体清单版本号"
+    )
     code = Column(String(64), nullable=False, comment="话题编码")
     title = Column(String(100), nullable=False, comment="话题标题")
     icon_key = Column(String(50), nullable=False, comment="前端图标标识")

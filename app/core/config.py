@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     object_storage_aliyun_sts_duration_seconds: int = Field(default=900, ge=900, le=3600)
     # [新增] 展示照和试穿统一使用同一命名存储目标。
     object_storage_meike_target_code: str = ""
+    object_storage_private_topic_uploads_enabled: bool = False
     user_avatar_public_base_url: str | None = None
     # Mock 用于产品体验联调，正式环境默认关闭生成。
     # [删除-旧] product_experience_provider: Literal["disabled", "mock"] = "disabled"

@@ -44,7 +44,7 @@ from app.services.memory_contributor_service import MemoryContributorService
 from app.services.memory_session_member_service import MemorySessionMemberService
 from app.services.memory_validation_queue import schedule_material_validation
 from app.services.object_storage_service import ObjectStorageService
-from app.services.topic_service import TopicService
+from app.services.topic_service import TopicService, system_topics
 from app.services.upload_verification import (
     CONFIRMED_UPLOAD_STATES,
     UploadItemError,
@@ -388,19 +388,26 @@ class MemoryService:
         return excerpt[:160] if excerpt else None
 
     def create_session(self, session: Session, user: User, body: SessionCreate) -> MemorySession:
-        if (
-            body.topic_id is not None
-            and session.scalar(
-                select(Topic.id).where(
-                    Topic.id == body.topic_id, Topic.is_enabled.is_(True), Topic.is_del.is_(False)
-                )
-            )
-            is None
-        ):
-            raise HTTPException(status_code=422, detail="话题不存在或未启用")
+        user_id = user.id
         session.rollback()
         with session.begin():
-            return self.insert_session(session, user.id, body)
+            self._require_system_topic(session, user_id, body.topic_id)
+            return self.insert_session(session, user_id, body)
+
+    @staticmethod
+    def _require_system_topic(db, actor, topic_id):
+        if topic_id is not None and db.scalar(select(Topic.id).where(
+            Topic.id == topic_id, Topic.is_enabled.is_(True), Topic.is_del.is_(False),
+            system_topics(actor),
+        )) is None:
+            raise HTTPException(status_code=422, detail="话题不存在或不可用于该会话")
+
+    @staticmethod
+    def _visible_topic_title(db, actor, topic_id):
+        if topic_id is None:
+            return None
+        topic = db.scalar(TopicService.visible_query(actor).where(Topic.id == topic_id))
+        return topic.title if topic is not None else None
 
     @staticmethod
     def insert_session(session: Session, user_id: int, body: SessionCreate) -> MemorySession:
@@ -524,11 +531,7 @@ class MemoryService:
                 )
                 or 0
             )
-            topic_title = (
-                session.scalar(select(Topic.title).where(Topic.id == row.topic_id))
-                if row.topic_id
-                else None
-            )
+            topic_title = self._visible_topic_title(session, user_id, row.topic_id)
             # 摘要使用录制时间，与会话的最近素材时间保持一致。
             excerpt = self._latest_excerpt(session, row.id, owner)
             items.append(
@@ -555,22 +558,15 @@ class MemoryService:
         values = body.model_dump(exclude_unset=True)
         if not values:
             raise HTTPException(status_code=422, detail="至少提供一个要更新的字段")
-        if (
-            "topic_id" in values
-            and values["topic_id"] is not None
-            and session.scalar(
-                select(Topic.id).where(
-                    Topic.id == values["topic_id"],
-                    Topic.is_enabled.is_(True),
-                    Topic.is_del.is_(False),
-                )
-            )
-            is None
-        ):
-            raise HTTPException(status_code=422, detail="话题不存在或未启用")
+        actor = user.id
         session.rollback()
         with session.begin():
-            row, _ = self._session_access(session, user.id, session_id, lock=True, owner_only=True)
+            row, _ = self._session_access(session, actor, session_id, lock=True, owner_only=True)
+            if "topic_id" in values and values["topic_id"] != row.topic_id:
+                current = session.get(Topic, row.topic_id) if row.topic_id else None
+                if current and current.source_kind in ("family_prompt", "ai_follow_up"):
+                    raise HTTPException(409, "家人点题或访谈会话的话题不能更换")
+                self._require_system_topic(session, actor, values["topic_id"])
             for key, value in values.items():
                 setattr(row, key, value)
             row.updated_by = user.id
@@ -1912,11 +1908,7 @@ class MemoryService:
             )
             or 0
         )
-        topic_title = (
-            session.scalar(select(Topic.title).where(Topic.id == row.topic_id))
-            if row.topic_id
-            else None
-        )
+        topic_title = self._visible_topic_title(session, user.id, row.topic_id)
         excerpt = self._latest_excerpt(session, row.id, owner)
         return {
             "id": row.id,

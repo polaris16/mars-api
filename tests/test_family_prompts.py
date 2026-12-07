@@ -30,7 +30,6 @@ def send_prompt(client, sender, permission_id, title):
     assert (
         client.post(BASE, headers=sender, json={**draft, "title": "另一个标题"}).status_code == 409
     )
-    assert client.post(f"{BASE}/{prompt}/send", headers=sender).status_code == 409
     buf = BytesIO()
     Image.new("RGB", (20, 20), "green").save(buf, format="PNG")
     image = buf.getvalue()

@@ -184,9 +184,10 @@ def question_view(row):
     fields = (
         "id", "root_session_id", "parent_question_id", "round_no", "question_text",
         "status", "answer_session_id", "answer_summary", "summary_status", "summary_job_id",
-        "created_at", "answered_at",
+        "created_at", "answered_at", "topic_id",
     )
-    return {field: getattr(row, field) for field in fields}
+    return {**{field: getattr(row, field) for field in fields},
+            "media_count": len(row.topic.media_asset_ids or [])}
 
 
 def enqueue(db, root, job_type, payload, key, *, allow_external, persist_blocked=False):
@@ -336,7 +337,7 @@ def start_answer(db, owner_id, question_id):
             story(db, question.answer_session_id, owner_id)
             return question_view(question), False
         answer = MemoryService.insert_session(db, owner_id, SessionCreate(
-            title="访谈回答", visibility="private",
+            title="访谈回答", visibility="private", topic_id=question.topic_id,
         ))
         question.answer_session_id, question.status = answer.id, "in_progress"
         question.updated_at, question.updated_by = now(), owner_id

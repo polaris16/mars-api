@@ -7,6 +7,7 @@ from app.api.endpoints.contacts import router as contacts_router  # App 联系�
 from app.api.endpoints.health import router as health_router
 from app.api.endpoints.interests import router as interests_router
 from app.api.endpoints.topics import router as topics_router
+from app.api.endpoints.topics import media_router as topic_media_router
 from app.api.endpoints.users import router as users_router
 from app.api.endpoints.user_relationships import router as user_relationships_router
 from app.api.endpoints.memories import router as memories_router
@@ -32,6 +33,7 @@ api_router.include_router(benefits_router)
 api_router.include_router(health_router)
 api_router.include_router(interests_router)
 api_router.include_router(topics_router)    # 首页推荐话题路由。
+api_router.include_router(topic_media_router)
 api_router.include_router(users_router)
 api_router.include_router(user_relationships_router)
 api_router.include_router(contacts_router)
