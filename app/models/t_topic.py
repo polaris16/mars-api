@@ -64,7 +64,7 @@ class Topic(Base):
     )
     code = Column(String(64), nullable=False, comment="话题编码")
     title = Column(String(100), nullable=False, comment="话题标题")
-    icon_key = Column(String(50), nullable=False, comment="前端图标标识")
+    icon_key = Column(String(500), nullable=False, comment="话题展示图标地址，Mock 可用本地图标编码")
     summary = Column(String(300), nullable=False, comment="话题简介")
     prompt = Column(Text, nullable=False, comment="用于引导用户讲述的核心问题")
     category = Column(String(50), nullable=False, comment="话题分类")

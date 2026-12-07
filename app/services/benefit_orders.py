@@ -67,14 +67,18 @@ class BenefitOrderService:
     def view(row, balance, *, private=False):
         view = {
             **display(row, ORDER_FIELDS),
-            "request_data": row.request_data,
+            "request_data": {key: value for key, value in row.request_data.items()
+                             if key != "has_booking_note"},
             "remaining_count": balance.granted_count - balance.reserved_count - balance.used_count,
         }
         if private and row.private_data_ciphertext is not None:
             clear = BenefitKeys().open(
                 row.private_data_key_version, "order-private", row.private_data_ciphertext
             )
-            view["contact"] = json.loads(clear)
+            contact = json.loads(clear)
+            # 青年伙伴留言仅由预约视图按操作者权限返回。
+            contact.pop("booking", None)
+            view["contact"] = contact
         return view
 
     @staticmethod

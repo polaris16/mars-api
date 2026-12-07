@@ -5,8 +5,11 @@ from typing import Annotated, Generic, Literal, TypeVar
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator,
+)
 
+from app.core.display_icons import resolve_display_icon
 from app.schemas.auth import MAINLAND_MOBILE_DIGITS
 
 Id = Annotated[int, Field(gt=0, le=2**63 - 1)]
@@ -119,8 +122,13 @@ class ServiceVersionInput(BenefitInput):
 class PackageItemInput(BenefitInput):
     service_version_id: Id
     quota_per_unit: PositiveCount
-    icon_key: Code | None = None
+    icon_key: Ref | None = None
     sort_order: OrderIndex = 0
+
+    @field_validator("icon_key")
+    @classmethod
+    def validate_icon_key(cls, value: str | None) -> str | None:
+        return resolve_display_icon(value) if value is not None else None
 
 
 class PackageInput(BenefitInput):
@@ -397,6 +405,7 @@ class BenefitOrderView(BaseModel):
     remaining_count: int
     contact: dict[str, str] | None = None
     booking_status: str | None = None
+    booking: str | None = None
     confirm_by: datetime | None = None
     confirmed_at: datetime | None = None
     checked_in_at: datetime | None = None

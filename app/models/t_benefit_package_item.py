@@ -41,6 +41,6 @@ class BenefitPackageItem(AuditFields, Base):
         nullable=False,
         comment="固定的服务说明、条款及履约版本 ID",
     )
-    icon_key = Column(String(50), comment="权益卡片图标映射标识")
+    icon_key = Column(String(500), comment="权益展示图标地址，Mock 可用本地图标编码")
     quota_per_unit = Column(Integer, nullable=False, comment="每份权益包含的该服务次数")
     sort_order = Column(Integer, nullable=False, server_default=text("0"), comment="卡片展示顺序")

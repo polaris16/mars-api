@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from app.schemas.benefits import BenefitInput, Id, Name, OrderIndex, ShortReason
 from app.schemas.product_experience import ImageUpload
@@ -117,6 +117,14 @@ class BookingInput(BenefitInput):
     partner_id: Id
     location_id: Id
     starts_at: AwareDatetime
+    booking: Annotated[str, StringConstraints(max_length=200, pattern=r"^[^\x00]*$")] | None = Field(
+        default=None, description="预约留言与心愿委托，最多 200 字，仅预约人和获派伙伴可见"
+    )
+
+    @field_validator("booking")
+    @classmethod
+    def empty_booking_to_none(cls, value: str | None) -> str | None:
+        return value or None
 
 
 class PartnerAction(BenefitInput):

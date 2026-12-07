@@ -8,6 +8,7 @@ from sqlalchemy import and_, case, exists, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.core.display_icons import resolve_display_icon
 from app.models import (
     FamilyPrompt, FamilyPromptPermission, InterestDomain, MediaAsset, MemoryInterviewQuestion,
     MemorySession, Topic, TopicInterest, TopicParticipant, User, UserInterest,
@@ -22,8 +23,9 @@ from app.services.user_relationship_service import UserRelationshipService
 
 
 def create_private_topic(db, kind, audience, title, prompt, *, actor=None, enabled=True):
+    icon_key = resolve_display_icon("image" if kind == "family_prompt" else "mic")
     topic = Topic(
-        code=f"{kind}-{uuid4().hex}", title=title[:100], icon_key="image" if kind == "family_prompt" else "mic",
+        code=f"{kind}-{uuid4().hex}", title=title[:100], icon_key=icon_key,
         summary=prompt[:300], prompt=prompt, category=kind, source_kind=kind,
         audience_user_id=audience, is_enabled=enabled, created_by=actor, updated_by=actor,
     )

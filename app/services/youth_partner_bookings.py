@@ -115,14 +115,22 @@ def order_view(ctx, row, balance, booking=None, *, fulfill=False, detail=False, 
         "reserved_count": balance.reserved_count,
         "used_count": balance.used_count,
     }
-    if detail and (not fulfill or (is_assignee and booking.confirmed_at is not None)):
-        view["location"].update(
-            json.loads(
-                BenefitKeys().open(
-                    row.private_data_key_version, "order-private", row.private_data_ciphertext
-                )
+    can_read_location = detail and (not fulfill or (is_assignee and booking.confirmed_at is not None))
+    can_read_note = (
+        row.request_data.get("has_booking_note") is True
+        and (is_assignee if fulfill else row.requested_by_user_id == ctx.actor_id)
+    )
+    if can_read_location or can_read_note:
+        private = json.loads(
+            BenefitKeys().open(
+                row.private_data_key_version, "order-private", row.private_data_ciphertext
             )
         )
+        note = private.pop("booking", None)
+        if can_read_note:
+            view["booking"] = note
+        if can_read_location:
+            view["location"].update(private)
     return view
 
 
@@ -131,7 +139,8 @@ def create_booking(ctx, balance_id, idem, body):
     starts_at = utc(body.starts_at)
     submitted = {
         "balance_id": balance_id,
-        **body.model_dump(mode="json"),
+        # 省略空留言，沿用改动前的预约幂等摘要。
+        **body.model_dump(mode="json", exclude_none=True),
         "starts_at": starts_at.isoformat(),
     }
     with ctx.db.begin():
@@ -185,6 +194,10 @@ def create_booking(ctx, balance_id, idem, body):
         }
         private = {key: full_location[key] for key in ("name", "address", "arrival_notes")}
         private["time_zone"] = location.time_zone
+        request_data = {"location": public_location}
+        if body.booking is not None:
+            private["booking"] = body.booking
+            request_data["has_booking_note"] = True
         digest = keys.fingerprint(keys.current, "youth-booking", submitted)
         row = new_row(
             BenefitServiceOrder,
@@ -199,7 +212,7 @@ def create_booking(ctx, balance_id, idem, body):
             scheduled_end_at=ends_at,
             reserved_at=now,
             assignee_user_id=profile.user_id,
-            request_data={"location": public_location},
+            request_data=request_data,
             private_data_ciphertext=keys.seal(keys.current, "order-private", json.dumps(private)),
             private_data_key_version=keys.current,
         )

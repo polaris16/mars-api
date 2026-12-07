@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
 from io import BytesIO
-from json import dumps
+from json import dumps, loads
 from logging import LogRecord
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -15,7 +15,9 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.db.database import get_db
 from app.main import MockStorageAccessFilter, app
-from app.models import BenefitBalance, BenefitOrderEvent, MediaAsset, YouthPartnerIdentityAccess
+from app.models import BenefitBalance, BenefitOrderEvent, BenefitServiceOrder, MediaAsset
+from app.models import YouthPartnerIdentityAccess
+from app.services.benefit_common import BenefitKeys
 from app.services import youth_partner_bookings, youth_partner_schedule
 from app.services.youth_partner_profiles import PHOTO_PREFIX
 from test_benefit_flows import FULFILL, OPS, USER, benefits, configure, send
@@ -213,18 +215,37 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
         "location_id": location["id"],
         "starts_at": slot["starts_at"],
     }
+    booking_note = "想和您一起翻翻旧相册。"
+    endpoint = f"{base}/youth-partner-bookings"
+    send(client, "POST", endpoint, customer, {**request, "booking": "字" * 201}, 422, uuid4())
+    request["booking"] = f"  {booking_note}  "
     send(client, "POST", f"{base}/service-orders", customer, {}, 409, uuid4())
     key = uuid4()
-    created = send(client, "POST", f"{base}/youth-partner-bookings", customer, request, 201, key)
+    created = send(client, "POST", endpoint, customer, request, 201, key)
     assert created["booking_status"] == "pending_confirmation"
+    assert created["booking"] == booking_note
+    assert "booking" not in created["location"] and "has_booking_note" not in created["request_data"]
     order_id = created["id"]
     assert (
-        send(client, "POST", f"{base}/youth-partner-bookings", customer, request, key=key)["id"]
+        send(client, "POST", endpoint, customer, {**request, "booking": booking_note}, key=key)["id"]
         == order_id
     )
-    send(client, "POST", f"{base}/youth-partner-bookings", customer, request, 409, uuid4())
+    send(client, "POST", endpoint, customer, {**request, "booking": "换一个话题"}, 409, key)
+    send(client, "POST", endpoint, customer, request, 409, uuid4())
     read = f"{FULFILL}/{order_id}"
-    assert "address" not in send(client, "GET", read, partner)["location"]
+    assigned = send(client, "GET", read, partner)
+    assert "address" not in assigned["location"] and assigned["booking"] == booking_note
+    assert send(client, "GET", FULFILL, partner)["items"][0]["booking"] == booking_note
+    assert send(client, "GET", f"{USER}/benefit-service-orders", customer)["items"][0]["booking"] == booking_note
+    assert send(client, "GET", read, admin)["booking"] is None
+    assert send(client, "GET", FULFILL, admin)["items"][0]["booking"] is None
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        saved_order = db.get(BenefitServiceOrder, order_id)
+        assert booking_note not in dumps(saved_order.request_data, ensure_ascii=False)
+        private = BenefitKeys().open(
+            saved_order.private_data_key_version, "order-private", saved_order.private_data_ciphertext
+        )
+        assert loads(private)["booking"] == booking_note
     send(
         client,
         "POST",
@@ -269,6 +290,7 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
     finish_key = uuid4()
     done = send(client, "POST", action, partner, {"action": "finish"}, key=finish_key)
     assert done["booking_status"] == "completed" and done["used_count"] == 1
+    assert done["booking"] == booking_note
     assert done["service_duration_seconds"] == 40 * 60
     replayed = send(client, "POST", action, partner, {"action": "finish"}, key=finish_key)
     assert replayed["service_duration_seconds"] == done["service_duration_seconds"]
@@ -308,7 +330,10 @@ def test_youth_partner_rejection_and_expiry_release_quota(benefits, monkeypatch)
         "location_id": location["id"],
         "starts_at": (start + timedelta(minutes=15)).isoformat(),
     }
-    order = send(client, "POST", base, customer, request, 201, uuid4())
+    key = uuid4()
+    order = send(client, "POST", base, customer, request, 201, key)
+    assert order["booking"] is None
+    assert send(client, "POST", base, customer, {**request, "booking": " "}, key=key)["id"] == order["id"]
     action = f"{FULFILL}/{order['id']}/youth-partner-actions"
     rejected = send(
         client,
