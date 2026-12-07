@@ -69,6 +69,13 @@ def authorize_source(
     response: Response,
 ):
     response.headers["Cache-Control"] = "no-store"
+    return source_upload_authorization(session_id, body, user, db, storage, memory)
+
+
+def source_upload_authorization(
+    session_id, body, user, db, storage, memory, *, topic_id=None,
+):
+    """会话入口和话题入口共用直传授权及错误格式。"""
     request = UploadAuthorizationRequest(
         session_id=session_id,
         **body.model_dump(exclude={"client_file_id", "preferred_region"}),
@@ -82,6 +89,7 @@ def authorize_source(
             batch_file_id=body.client_file_id,
             regional=True,
             preferred_region=body.preferred_region,
+            expected_topic_id=topic_id,
         )
     except UploadItemError as exc:
         raise HTTPException(
@@ -108,8 +116,16 @@ def complete_source(
     response: Response,
 ):
     response.headers["Cache-Control"] = "no-store"
+    asset = confirm_source_upload(session_id, asset_id, body, user, db, storage, memory)
+    return memory._asset_response(asset, storage)
+
+
+def confirm_source_upload(
+    session_id, asset_id, body, user, db, storage, memory, *, expected_purpose=None,
+):
+    """在原授权范围内校验对象并返回已确认的素材。"""
     try:
-        asset = memory.complete_upload(
+        return memory.complete_upload(
             db,
             user,
             asset_id,
@@ -118,12 +134,12 @@ def complete_source(
             regional_session_id=session_id,
             source_upload_id=body.client_file_id,
             upload_receipt_url=body.upload_url,
+            expected_purpose=expected_purpose,
         )
     except UploadItemError as exc:
         raise HTTPException(
             exc.status_code, {"code": exc.code, "message": exc.detail, "retryable": exc.retryable}
         ) from exc
-    return memory._asset_response(asset, storage)
 
 
 @router.post("/attachment-uploads/batch", response_model=RegionalAttachmentUploadResponse)

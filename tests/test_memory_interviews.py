@@ -207,12 +207,50 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     assert system and follow_up.keys() == family_card.keys() == system[0].keys()
     assert client.get(f"/api/topics/{follow_up['id']}", headers=VIEWER).status_code == 404
     assert client.get(f"/api/topics/{follow_up['id']}", headers=OWNER).json()["media"] == []
-    answer = client.post(f"{url}/start-answer", headers=OWNER).json()["answer_session_id"]
+    start = f"/api/topics/{follow_up['id']}/start-recording"
+    assert client.post(start, headers=VIEWER).status_code == 404
+    started = client.post(start, headers=OWNER)
+    assert started.status_code == 201, started.text
+    answer = started.json()["session_id"]
+    resumed = client.post(start, headers=OWNER)
+    assert resumed.status_code == 200 and resumed.json() == {"session_id": answer}
+    assert client.post(f"{url}/start-answer", headers=OWNER).json()["answer_session_id"] == answer
     add_answer(client, answer, "我后来搬去了另外一条街。")
     assert client.get(f"/api/recording-sessions/{answer}/fragments", headers=VIEWER).status_code == 404
     assert client.get(QUESTIONS, headers=VIEWER).json()["total"] == 0
     shared = client.get(f"{family_url}/story", headers=VIEWER).json()
     assert [item["id"] for item in shared["fragments"]] == [saved.json()["id"]]
+
+
+def test_open_system_topic_reuses_session_and_blocks_conflicting_rebind(extraction_api):
+    client, factory = extraction_api
+    with factory.begin() as db:
+        topic = Topic(code="open-system", title="故乡", summary="", prompt="说说您的故乡",
+                      icon_key="mic", category="test")
+        db.add(topic)
+        db.flush()
+        topic_id = topic.id
+
+    path = f"/api/topics/{topic_id}/start-recording"
+    created = client.post(path, headers=OWNER)
+    assert created.status_code == 201, created.text
+    session_id = created.json()["session_id"]
+    continued = client.post(path, headers=OWNER)
+    assert continued.status_code == 200 and continued.json() == created.json()
+    other = client.post(path, headers=VIEWER)
+    assert other.status_code == 201 and other.json()["session_id"] != session_id
+    sessions = "/api/recording-sessions"
+    legacy = client.post(sessions, headers=OWNER, json={"topic_id": topic_id, "visibility": "public"})
+    assert legacy.status_code == 201 and legacy.json()["id"] == session_id
+    assert legacy.json()["visibility"] == "private"
+    free = client.post(sessions, headers=OWNER, json={}).json()["id"]
+    conflict = client.patch(f"{sessions}/{free}", headers=OWNER, json={"topic_id": topic_id})
+    assert conflict.status_code == 409, conflict.text
+    assert client.get(f"{sessions}/{free}", headers=OWNER).json()["topic_id"] is None
+
+    with factory.begin() as db:
+        db.get(Topic, topic_id).is_enabled = False
+    assert client.post(path, headers=OWNER).status_code == 404
 
 
 # [新增] 复用真实点题、V2 音频上传和片段保存入口构造访谈样本。

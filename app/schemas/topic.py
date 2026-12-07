@@ -4,11 +4,14 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from app.schemas.attachment_upload import AttachmentItemFailed, AttachmentUploadItem
 from app.schemas.memory import PG_BIGINT_MAX
-from app.schemas.regional_upload import Region, RegionalSourceResponse, UploadReceipt
+from app.schemas.memory_processing import NarrationInput
+from app.schemas.regional_upload import (
+    Region, RegionalSourceComplete, RegionalSourceResponse, RegionalSourceUpload, UploadReceipt,
+)
 
 TopicMode = Literal["recommended", "catalog"]
 TopicSource = Literal["all", "system", "family_prompt", "ai_follow_up"]
@@ -62,6 +65,24 @@ class TopicMediaView(BaseModel):
 class TopicDetail(TopicCardResponse):
     media_version: int
     media: list[TopicMediaView]
+
+
+# [新增] 三类话题使用同一录音会话响应。
+class TopicRecordingView(BaseModel):
+    session_id: int
+
+
+# [新增] 话题直传只收录音，确认时同时接收片段元数据。
+class TopicRecordingUpload(RegionalSourceUpload):
+    purpose: Literal["recording"] = "recording"
+    media_type: Literal["audio"] = "audio"
+
+
+class TopicRecordingComplete(RegionalSourceComplete, NarrationInput):
+    recorded_at: datetime | None = None
+    is_private: StrictBool = False
+    allow_external_processing: StrictBool = False
+    allow_external_wish_analysis: StrictBool = False
 
 
 TopicAssetId = Annotated[int, Field(gt=0, le=PG_BIGINT_MAX)]

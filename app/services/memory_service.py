@@ -388,18 +388,44 @@ class MemoryService:
         return excerpt[:160] if excerpt else None
 
     def create_session(self, session: Session, user: User, body: SessionCreate) -> MemorySession:
-        user_id = user.id
+        # [删除-旧] user_id = user.id
+        # [删除-旧] session.rollback()
+        # [删除-旧] with session.begin():
+        # [删除-旧]     self._require_system_topic(session, user_id, body.topic_id)
+        # [删除-旧]     return self.insert_session(session, user_id, body)
+        row, _ = self.open_session(session, user.id, body)
+        return row
+
+    # [新增] 旧创建入口与统一开录共用同一套会话复用规则。
+    def open_session(self, session: Session, owner_id: int, body: SessionCreate) -> tuple[MemorySession, bool]:
         session.rollback()
         with session.begin():
-            self._require_system_topic(session, user_id, body.topic_id)
-            return self.insert_session(session, user_id, body)
+            if body.topic_id is not None:
+                self._require_system_topic(session, owner_id, body.topic_id, lock=True)
+                current = self._topic_session(session, owner_id, body.topic_id)
+                if current is not None:
+                    return current, False
+            return self.insert_session(session, owner_id, body), True
 
     @staticmethod
-    def _require_system_topic(db, actor, topic_id):
-        if topic_id is not None and db.scalar(select(Topic.id).where(
+    def _topic_session(db, actor, topic_id):
+        # 旧数据归并前取最早的有效会话，避免同一话题反复切换 ID。
+        return db.scalar(
+            select(MemorySession).where(
+                MemorySession.owner_user_id == actor,
+                MemorySession.topic_id == topic_id,
+                MemorySession.is_del.is_(False),
+            ).order_by(MemorySession.id).limit(1)
+        )
+
+    @staticmethod
+    def _require_system_topic(db, actor, topic_id, *, lock=False):
+        # 锁定同一话题，使旧创建和改绑请求在查重后依次写入。
+        query = select(Topic.id).where(
             Topic.id == topic_id, Topic.is_enabled.is_(True), Topic.is_del.is_(False),
             system_topics(actor),
-        )) is None:
+        )
+        if db.scalar(query.with_for_update() if lock else query) is None:
             raise HTTPException(status_code=422, detail="话题不存在或不可用于该会话")
 
     @staticmethod
@@ -566,7 +592,12 @@ class MemoryService:
                 current = session.get(Topic, row.topic_id) if row.topic_id else None
                 if current and current.source_kind in ("family_prompt", "ai_follow_up"):
                     raise HTTPException(409, "家人点题或访谈会话的话题不能更换")
-                self._require_system_topic(session, actor, values["topic_id"])
+                # [删除-旧] self._require_system_topic(session, actor, values["topic_id"])
+                target = values["topic_id"]
+                if target is not None:
+                    self._require_system_topic(session, actor, target, lock=True)
+                    if self._topic_session(session, actor, target) is not None:
+                        raise HTTPException(409, "该话题已有录音会话")
             for key, value in values.items():
                 setattr(row, key, value)
             row.updated_by = user.id
@@ -853,6 +884,7 @@ class MemoryService:
         ask_about_attachment_duplicates: bool = False,
         regional: bool = False,
         preferred_region: str | None = None,
+        expected_topic_id: int | None = None,
     ) -> dict:
         settings = get_settings()
         # 先缓存标量主键；后续预检回滚会使 ORM 对象过期，不能再通过 user.id 触发隐式查询。
@@ -908,6 +940,8 @@ class MemoryService:
                 )
             else:
                 memory, role = self._session_access(session, user_id, body.session_id, lock=True)
+            if expected_topic_id is not None and memory.topic_id != expected_topic_id:
+                raise self._not_found()
             if body.purpose != "attachment":
                 self._require_source_owner(memory, role)
             self._require_contribution(session, memory, user, role)
@@ -1092,9 +1126,12 @@ class MemoryService:
         regional_session_id: int | None = None,
         source_upload_id: uuid.UUID | None = None,
         upload_receipt_url: str | None = None,
+        expected_purpose: str | None = None,
     ) -> MediaAsset:
         user_id = user.id
         asset = self._asset(session, user_id, asset_id)
+        if expected_purpose is not None and asset.purpose != expected_purpose:
+            raise self._not_found()
         verification = None
         if regional_session_id is not None:
             memory, role = self._session_access(session, user_id, regional_session_id)
@@ -1223,6 +1260,8 @@ class MemoryService:
         *,
         after_flush: Callable[[MemoryFragment], None] | None = None,
         request_key: uuid.UUID | None = None,
+        expected_topic_id: int | None = None,
+        before_insert: Callable[[], None] | None = None,
     ) -> MemoryFragment:
         # 统一处理文本、音频、视频片段，并在每条素材记录上保存提供者。
         # [COMPAT] Keep audio_asset_id accepted as a source_asset_id alias.
@@ -1246,6 +1285,8 @@ class MemoryService:
         with session.begin():
             row, role = self._session_access(session, user.id, session_id, lock=True)
             self._require_source_owner(row, role)
+            if expected_topic_id is not None and row.topic_id != expected_topic_id:
+                raise self._not_found()
             if body.is_private and role != "owner":
                 raise HTTPException(status_code=403, detail="只有会话所有者可以保存隐私录音")
             wish_scope = None
@@ -1271,6 +1312,8 @@ class MemoryService:
                             status_code=409, detail="该幂等键已被其他内容或已删除片段使用"
                         )
                     return existing
+            if before_insert is not None:
+                before_insert()
             if row.visibility is None:
                 if body.source_origin or body.narrator_user_id is not None or body.narrator_spans:
                     raise HTTPException(status_code=409, detail="来源和叙述者标注需启用版本化会话")
@@ -1387,9 +1430,15 @@ class MemoryService:
         storage: ObjectStorageService | None = None,
         *,
         sort: FragmentSort = "default",
+        audio_only: bool = False,
+        expected_topic_id: int | None = None,
     ) -> dict:
-        _, role = self._session_access(session, user.id, session_id)
+        row, role = self._session_access(session, user.id, session_id)
+        if expected_topic_id is not None and row.topic_id != expected_topic_id:
+            raise self._not_found()
         filters = self._fragment_filters(session_id, role == "owner")
+        if audio_only:
+            filters = (*filters, MemoryFragment.source_type == "audio")
         total = (
             session.scalar(select(func.count(MemoryFragment.id)).where(*filters))
             or 0

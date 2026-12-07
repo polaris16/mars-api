@@ -143,7 +143,7 @@ def test_audio_fragment_response_exposes_only_source_asset(sessions):
     assert issued_urls == [asset.object_key]
 
 
-def test_topic_counts_only_first_saved_fragment_per_user_across_sessions(sessions):
+def test_system_topic_reuses_session_and_counts_first_saved_fragment_per_user(sessions):
     with sessions.begin() as session:
         session.add_all([make_topic(1, count=5), make_topic(2, count=6), make_topic(3)])
     service = MemoryService()
@@ -157,6 +157,7 @@ def test_topic_counts_only_first_saved_fragment_per_user_across_sessions(session
         third = service.create_session(session, bob, SessionCreate(topic_id=1)).id
         free = service.create_session(session, bob, SessionCreate()).id
         disabled = service.create_session(session, bob, SessionCreate(topic_id=3)).id
+    assert first == second and third != first
     with sessions.begin() as session:
         assert session.get(Topic, 1).participant_count == 5
         assert session.scalars(select(TopicParticipant)).all() == []

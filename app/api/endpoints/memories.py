@@ -250,7 +250,7 @@ def create_fragment(
     extraction: Annotated[MemoryExtractionService, Depends(get_memory_extraction_service)],
     idempotency_key: Annotated[UUID | None, Header()] = None,
 ):
-    return _save_material_with_extraction(
+    return save_material_with_extraction(
         db,
         user,
         session_id,
@@ -264,7 +264,7 @@ def create_fragment(
     )
 
 
-def _save_material_with_extraction(
+def save_material_with_extraction(
     db: Session,
     user: User,
     session_id: int,
@@ -399,7 +399,7 @@ def save_fragment_raw_transcript(
     storage: Annotated[ObjectStorageService, Depends(get_object_storage_service)],
     extraction: Annotated[MemoryExtractionService, Depends(get_memory_extraction_service)],
 ):
-    return _save_material_with_extraction(
+    return save_material_with_extraction(
         db,
         user,
         session_id,

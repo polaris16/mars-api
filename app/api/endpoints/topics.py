@@ -6,17 +6,28 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Res
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import CurrentUser
+from app.api.dependencies import CurrentUser, PaginateOnly
 from app.db.database import get_db
-from app.api.endpoints.regional_uploads import upload_result
-from app.schemas.memory import PG_BIGINT_MAX
+from app.api.endpoints.memories import save_material_with_extraction
+from app.api.endpoints.regional_uploads import (
+    confirm_source_upload, source_upload_authorization, upload_result,
+)
+from app.schemas.memory import (
+    PG_BIGINT_MAX, FragmentCreate, FragmentCreatedResponse, FragmentPage, FragmentSort,
+)
+from app.schemas.regional_upload import RegionalSourceResponse
 from app.schemas.topic import (
     TopicCompleteBatch, TopicCompleteBatchView, TopicDetail, TopicMediaListView, TopicMediaReplace,
-    TopicMode, TopicRecommendationResponse, TopicRecommendationSort, TopicSource,
-    TopicUploadBatch, TopicUploadBatchView,
+    TopicMode, TopicRecommendationResponse, TopicRecommendationSort, TopicRecordingView, TopicSource,
+    TopicRecordingComplete, TopicRecordingUpload, TopicUploadBatch, TopicUploadBatchView,
 )
 from app.services import topic_media_service as media
+from app.services import topic_recording_service
 from app.services import topic_thumbnails
+from app.services.memory_extraction_service import (
+    MemoryExtractionService, get_memory_extraction_service,
+)
+from app.services.memory_service import MemoryService
 from app.services.object_storage_service import ObjectStorageService, get_object_storage_service
 from app.services.upload_verification import UploadItemError
 from app.services.topic_service import TopicService
@@ -26,6 +37,8 @@ media_router = APIRouter(prefix="/v2/topics", tags=["topics"])
 Id = Annotated[int, Path(gt=0, le=PG_BIGINT_MAX)]
 Db = Annotated[Session, Depends(get_db)]
 Storage = Annotated[ObjectStorageService, Depends(get_object_storage_service)]
+Memories = Annotated[MemoryService, Depends(MemoryService)]
+Extraction = Annotated[MemoryExtractionService, Depends(get_memory_extraction_service)]
 
 
 # 登录用户按兴趣获取分页话题；每页最多 20 条。
@@ -63,6 +76,82 @@ def get_topic(topic_id: Id, user: CurrentUser, db: Db, storage: Storage,
               request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     return TopicService().detail(db, inspect(user).identity[0], topic_id, storage, str(request.base_url))
+
+
+# [新增] App 只使用话题 ID 开录，复用会话时返回 200。
+@router.post(
+    "/{topic_id}/start-recording", response_model=TopicRecordingView, status_code=201,
+    responses={200: {"model": TopicRecordingView, "description": "恢复已有会话"}},
+    summary="开始或继续话题录音",
+)
+def start_topic_recording(topic_id: Id, user: CurrentUser, db: Db, response: Response):
+    session_id, created = topic_recording_service.start_recording(db, inspect(user).identity[0], topic_id)
+    response.status_code = 201 if created else 200
+    return TopicRecordingView(session_id=session_id)
+
+
+# [新增] 话题页按当前用户读取录音，浏览不会创建会话。
+@router.get("/{topic_id}/recordings", response_model=FragmentPage, summary="查询本人话题录音")
+def list_topic_recordings(
+    topic_id: Id, user: CurrentUser, db: Db, storage: Storage, memory: Memories, response: Response,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    paginate: PaginateOnly = True,
+    sort: FragmentSort = "default",
+):
+    response.headers["Cache-Control"] = "no-store"
+    session_id = topic_recording_service.find_recording_session(db, inspect(user).identity[0], topic_id)
+    if session_id is None:
+        return {"items": [], "page": page, "page_size": page_size, "total": 0}
+    return memory.list_fragments(
+        db, user, session_id, page, page_size, storage, sort=sort, audio_only=True,
+        expected_topic_id=topic_id,
+    )
+
+
+@media_router.post("/{topic_id}/recording-uploads", response_model=RegionalSourceResponse)
+def authorize_topic_recording(
+    topic_id: Id, body: TopicRecordingUpload, user: CurrentUser, db: Db, storage: Storage,
+    memory: Memories, response: Response,
+):
+    response.headers["Cache-Control"] = "no-store"
+    session_id, _ = topic_recording_service.start_recording(db, inspect(user).identity[0], topic_id)
+    return source_upload_authorization(session_id, body, user, db, storage, memory, topic_id=topic_id)
+
+
+@media_router.post(
+    "/{topic_id}/recording-uploads/{asset_id}/complete", response_model=FragmentCreatedResponse,
+)
+def save_topic_recording(
+    topic_id: Id, asset_id: Id, body: TopicRecordingComplete, user: CurrentUser, db: Db,
+    storage: Storage, memory: Memories, extraction: Extraction, response: Response,
+):
+    response.headers["Cache-Control"] = "no-store"
+    actor = inspect(user).identity[0]
+    session_id = topic_recording_service.find_recording_session(db, actor, topic_id)
+    if session_id is None:
+        raise HTTPException(404, "录音上传不存在")
+    asset = confirm_source_upload(
+        session_id, asset_id, body, user, db, storage, memory, expected_purpose="recording",
+    )
+    fragment = FragmentCreate(
+        source_asset_id=asset.id,
+        **body.model_dump(
+            exclude_unset=True,
+            exclude={"client_file_id", "upload_url", "etag", "version_id", "duration_ms",
+                     "sample_rate_hz"},
+        ),
+    )
+    # 已确认对象重试时可能仍持有只读事务，结束后再保存片段。
+    db.rollback()
+    return save_material_with_extraction(
+        db, user, session_id, memory, storage, extraction, fragment,
+        lambda enqueue: memory.create_fragment(
+            db, user, session_id, fragment, after_flush=enqueue, request_key=body.client_file_id,
+            expected_topic_id=topic_id,
+            before_insert=lambda: topic_recording_service.require_recording_write(db, actor, topic_id),
+        ),
+    )
 
 
 @router.get(
