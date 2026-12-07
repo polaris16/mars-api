@@ -95,7 +95,12 @@ class ImageUpload(BenefitInput):
         return self
 
 
-class PhotoUpload(ImageUpload):
+class TryOnImageUpload(ImageUpload):
+    content_type: Literal["image/jpeg", "image/png", "image/bmp", "image/webp"]
+    size_bytes: Annotated[int, Field(gt=0)]
+
+
+class PhotoUpload(TryOnImageUpload):
     round_id: Id
 
 

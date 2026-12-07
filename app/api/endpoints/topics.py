@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
@@ -16,6 +16,7 @@ from app.schemas.topic import (
     TopicUploadBatch, TopicUploadBatchView,
 )
 from app.services import topic_media_service as media
+from app.services import topic_thumbnails
 from app.services.object_storage_service import ObjectStorageService, get_object_storage_service
 from app.services.upload_verification import UploadItemError
 from app.services.topic_service import TopicService
@@ -30,6 +31,8 @@ Storage = Annotated[ObjectStorageService, Depends(get_object_storage_service)]
 # 登录用户按兴趣获取分页话题；每页最多 20 条。
 @router.get("/recommended", response_model=TopicRecommendationResponse, summary="获取推荐话题")
 def get_recommended_topics(
+    request: Request,
+    response: Response,
     current_user: CurrentUser,
     session: Annotated[Session, Depends(get_db)],
     service: Annotated[TopicService, Depends(TopicService)],
@@ -43,9 +46,10 @@ def get_recommended_topics(
     source: TopicSource | None = None,
 ) -> TopicRecommendationResponse:
     if mode == "catalog":
+        response.headers["Cache-Control"] = "no-store"
         return service.get_catalog(
             session, inspect(current_user).identity[0], source or "all", page, page_size,
-            paginate=paginate, sort=sort,
+            paginate=paginate, sort=sort, base_url=str(request.base_url),
         )
     if source is not None:
         raise HTTPException(422, "source 仅用于话题清单模式")
@@ -55,9 +59,25 @@ def get_recommended_topics(
 
 
 @router.get("/{topic_id}", response_model=TopicDetail, summary="查看话题与媒体")
-def get_topic(topic_id: Id, user: CurrentUser, db: Db, storage: Storage, response: Response):
+def get_topic(topic_id: Id, user: CurrentUser, db: Db, storage: Storage,
+              request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return TopicService().detail(db, inspect(user).identity[0], topic_id, storage)
+    return TopicService().detail(db, inspect(user).identity[0], topic_id, storage, str(request.base_url))
+
+
+@router.get(
+    "/thumbnails/{token}", summary="读取家人点题封面",
+    responses={200: {"content": {"image/jpeg": {}}}},
+    response_class=Response,
+)
+def get_topic_thumbnail(token: Annotated[str, Path(max_length=130)], db: Db):
+    topic_id, actor = topic_thumbnails.verify(token)
+    assets = TopicService().thumbnail_assets(db, topic_id, actor)
+    # 取出媒体元数据后结束事务，生成视频帧时无需占用数据库连接。
+    db.expunge_all()
+    db.rollback()
+    thumbnail = topic_thumbnails.render(assets) or topic_thumbnails.default_image()
+    return Response(thumbnail, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
 @router.put("/{topic_id}/media", response_model=TopicMediaListView)

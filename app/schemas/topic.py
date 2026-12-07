@@ -26,6 +26,7 @@ class TopicCardResponse(BaseModel):
     id: int
     title: str
     icon_key: str
+    icon_url_expires_at: datetime | None = None
     summary: str
     prompt: str
     category: str

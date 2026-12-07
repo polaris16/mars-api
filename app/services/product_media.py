@@ -53,15 +53,18 @@ def product_storage(storage):
     return storage.for_target(target or None)
 
 
-def decode_image(data: bytes, content_type: str) -> Image.Image:
+def decode_image(
+    data: bytes, content_type: str, *, max_bytes: int = MAX_UPLOAD_BYTES,
+    formats: tuple[str, ...] = ("JPEG", "PNG"), max_pixels: int = MAX_IMAGE_PIXELS,
+) -> Image.Image:
     """以实际文件格式、像素上限和解码结果校验图片。"""
-    if len(data) > MAX_UPLOAD_BYTES:
+    if len(data) > max_bytes:
         raise BenefitError(422, "invalid_image", "图片超过文件大小上限")
     try:
-        with Image.open(BytesIO(data), formats=("JPEG", "PNG")) as image:
+        with Image.open(BytesIO(data), formats=formats) as image:
             if (
                 Image.MIME[image.format] != content_type
-                or image.width * image.height > MAX_IMAGE_PIXELS
+                or image.width * image.height > max_pixels
             ):
                 raise ValueError("unsupported image format or dimensions")
             image.load()
@@ -84,10 +87,27 @@ def encode_jpeg(image: Image.Image) -> bytes:
 
 def read_verified_image(asset, storage) -> Image.Image:
     # [删除-旧] data = storage.read_object(asset.object_key, MAX_UPLOAD_BYTES, 30)
-    data = storage.for_asset(asset).read_object(asset.object_key, MAX_UPLOAD_BYTES, 30)
+    limit = source_image_limit(asset.purpose)
+    data = storage.for_asset(asset).read_object(asset.object_key, limit, 30)
     if hashlib.sha256(data).hexdigest() != asset.content_sha256:
         raise conflict("image_content_changed", "图片校验失败，请重新上传")
-    return decode_image(data, asset.content_type)
+    return decode_source_image(data, asset.content_type, asset.purpose)
+
+
+def source_image_limit(purpose: str) -> int:
+    if purpose in (PERSON_IMAGE, PRODUCT_IMAGE):
+        return get_settings().product_experience_source_max_bytes
+    return MAX_UPLOAD_BYTES
+
+
+def decode_source_image(data: bytes, content_type: str, purpose: str) -> Image.Image:
+    if purpose in (PERSON_IMAGE, PRODUCT_IMAGE):
+        return decode_image(
+            data, content_type, max_bytes=source_image_limit(purpose),
+            formats=("JPEG", "PNG", "BMP", "WEBP"),
+            max_pixels=get_settings().product_experience_source_max_pixels,
+        )
+    return decode_image(data, content_type)
 
 
 def image_link(asset, storage) -> dict:
@@ -106,6 +126,8 @@ def image_link(asset, storage) -> dict:
 def authorize_upload(
     ctx, storage, body, purpose: str, *, round_row=None, namespace="product-experience", scope=""
 ) -> dict:
+    if body.size_bytes > source_image_limit(purpose):
+        raise BenefitError(422, "invalid_image", "图片超过平台原图大小上限")
     ttl = get_settings().object_storage_upload_ttl_seconds
     expires = now_utc() + timedelta(seconds=ttl)
     if round_row is not None:
@@ -224,6 +246,8 @@ def complete_upload(ctx, asset_id: int, purpose: str, storage, *, include_link=T
         # [修改] 产品和伙伴图片沿用严格 MIME 比较和二次读取校验。
         # [删除-旧] verification = UploadVerification.from_asset(storage, row)
         verification = UploadVerification.from_asset(storage.for_asset(row), row)
+        if verification.expected_size > source_image_limit(purpose):
+            raise BenefitError(422, "invalid_image", "图片超过平台原图大小上限")
     # 对象通过不可覆盖的签名上传，网络和图片解码在事务外执行。
     size, mime, digest, _ = verification.inspect()
     if not verification.matches_object(size, mime) or not verification.matches_digest(digest):
@@ -231,7 +255,8 @@ def complete_upload(ctx, asset_id: int, purpose: str, storage, *, include_link=T
     data = verification.read(verification.expected_size, 30)
     if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
         raise conflict("image_content_changed", "图片在确认期间变化，请重新上传")
-    width, height = decode_image(data, verification.content_type).size
+    with decode_source_image(data, verification.content_type, purpose) as image:
+        width, height = image.size
     with ctx.db.begin():
         # 同账号的内容复用串行检查，保留可重试的原授权记录。
         active_row(ctx.db, User, ctx.actor_id, lock=True)

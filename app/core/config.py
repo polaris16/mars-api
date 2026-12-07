@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     # [新增] 展示照和试穿统一使用同一命名存储目标。
     object_storage_meike_target_code: str = ""
     object_storage_display_icon_base_url: str = ""
+    topic_thumbnail_signing_secret: SecretStr = SecretStr("")
     object_storage_private_topic_uploads_enabled: bool = False
     user_avatar_public_base_url: str | None = None
     # Mock 用于产品体验联调，正式环境默认关闭生成。
@@ -92,7 +93,27 @@ class Settings(BaseSettings):
     product_experience_aliyun_access_key_id: str = ""
     product_experience_aliyun_access_key_secret: SecretStr = SecretStr("")
     product_experience_aliyun_input_url_ttl_seconds: int = Field(default=600, ge=300, le=1800)
+    product_experience_source_max_bytes: int = Field(default=20 * 1024 * 1024, gt=0)
+    product_experience_source_max_pixels: int = Field(default=24_000_000, gt=0)
+    product_experience_aliyun_input_min_side: int = Field(default=256, gt=0)
+    product_experience_aliyun_input_max_side: int = Field(default=2049, gt=0)
+    product_experience_aliyun_input_max_pixels: int = Field(default=2_300_000, gt=0)
+    product_experience_aliyun_input_max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    product_experience_aliyun_input_formats: tuple[Literal["jpeg", "png", "bmp", "webp"], ...] = (
+        "jpeg", "png", "bmp", "webp",
+    )
     product_experience_aliyun_result_host_suffixes: str = "aliyuncs.com,alicdn.com"
+
+    @model_validator(mode="after")
+    def validate_try_on_input_limits(self):
+        minimum = self.product_experience_aliyun_input_min_side
+        if (
+            minimum > self.product_experience_aliyun_input_max_side
+            or minimum**2 > self.product_experience_aliyun_input_max_pixels
+            or not self.product_experience_aliyun_input_formats
+        ):
+            raise ValueError("虚拟试衣的输入边长、像素上限或允许格式配置不一致")
+        return self
 
     # Only the text model is used by Stage 2. The other model groups remain examples.
     ai_text_enabled: bool = False

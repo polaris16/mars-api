@@ -19,6 +19,7 @@ from app.schemas.topic import (
     TopicRecommendationSort,
 )
 from app.services.benefit_common import select_page
+from app.services import topic_thumbnails
 from app.services.user_relationship_service import UserRelationshipService
 
 
@@ -151,9 +152,11 @@ class TopicService:
         )
 
     @staticmethod
-    def card(topic, recommendation_source=None, prompt_id=None, question_id=None):
+    def card(topic, recommendation_source=None, prompt_id=None, question_id=None, *, thumbnail=None):
+        icon_key, icon_expiry = thumbnail or (topic.icon_key, None)
         return TopicCardResponse(
-            id=topic.id, title=topic.title, icon_key=topic.icon_key, summary=topic.summary,
+            id=topic.id, title=topic.title, icon_key=icon_key, icon_url_expires_at=icon_expiry,
+            summary=topic.summary,
             prompt=topic.prompt, category=topic.category, life_stage=topic.life_stage,
             participant_count=topic.participant_count, recommendation_source=recommendation_source,
             source_kind=topic.source_kind, media_count=len(topic.media_asset_ids or []),
@@ -200,7 +203,32 @@ class TopicService:
             )
         )
 
-    def get_catalog(self, db, actor, source, page, size, *, paginate, sort):
+    @staticmethod
+    def _visual_assets(ids):
+        return select(MediaAsset).where(
+            MediaAsset.id.in_(ids), MediaAsset.is_del.is_(False), MediaAsset.size_bytes > 0,
+            MediaAsset.upload_status.in_(("uploaded", "attached")),
+            MediaAsset.media_type.in_(topic_thumbnails.VISUAL_TYPES),
+        )
+
+    @staticmethod
+    def _visible_row(db, actor, topic_id):
+        row = db.execute(TopicService.visible_query(actor).where(Topic.id == topic_id)).one_or_none()
+        if row is None:
+            raise HTTPException(404, "话题不存在")
+        return row
+
+    def thumbnail_assets(self, db, topic_id, actor):
+        if db.scalar(select(User.id).where(User.id == actor, User.is_del.is_(False))) is None:
+            raise HTTPException(404, "话题不存在")
+        topic, _, _, _ = self._visible_row(db, actor, topic_id)
+        if topic.source_kind != "family_prompt":
+            raise HTTPException(404, "话题不存在")
+        ids = topic.media_asset_ids or []
+        assets = {asset.id: asset for asset in db.scalars(self._visual_assets(ids))}
+        return [assets[asset_id] for asset_id in ids if asset_id in assets]
+
+    def get_catalog(self, db, actor, source, page, size, *, paginate, sort, base_url):
         query = self.visible_query(actor, catalog=True)
         if source == "system":
             query = query.where(system_topics(actor))
@@ -218,16 +246,22 @@ class TopicService:
             db, query.order_by(order, Topic.id.desc()), page, size,
             paginate_results=paginate, scalar=False,
         )
-        return TopicRecommendationResponse(
-            items=[self.card(topic, None, prompt_id, question_id) for topic, prompt_id, question_id, _ in rows],
-            page=page, page_size=size, total=total,
-        )
+        family_asset_ids = {
+            asset_id for topic, _, _, _ in rows if topic.source_kind == "family_prompt"
+            for asset_id in (topic.media_asset_ids or [])
+        }
+        picture_ids = set(db.scalars(
+            self._visual_assets(family_asset_ids).with_only_columns(MediaAsset.id)
+        )) if family_asset_ids else set()
+        cards = []
+        for topic, prompt_id, question_id, _ in rows:
+            use_cover = topic.source_kind == "family_prompt" and picture_ids.intersection(topic.media_asset_ids or [])
+            thumbnail = topic_thumbnails.issue(base_url, topic.id, actor) if use_cover else None
+            cards.append(self.card(topic, None, prompt_id, question_id, thumbnail=thumbnail))
+        return TopicRecommendationResponse(items=cards, page=page, page_size=size, total=total)
 
-    def detail(self, db, actor, topic_id, storage):
-        row = db.execute(self.visible_query(actor).where(Topic.id == topic_id)).one_or_none()
-        if row is None:
-            raise HTTPException(404, "话题不存在")
-        topic, prompt_id, question_id, _ = row
+    def detail(self, db, actor, topic_id, storage, base_url):
+        topic, prompt_id, question_id, _ = self._visible_row(db, actor, topic_id)
         # 避免通用话题服务与记忆服务的模块循环依赖。
         from app.services.memory_service import MemoryService
 
@@ -247,7 +281,13 @@ class TopicService:
                 "url": view.download_url, "url_expires_at": view.url_expires_at,
                 "duration_ms": asset.duration_ms, "width_px": asset.width_px, "height_px": asset.height_px,
             })
+        thumbnail = None
+        if topic.source_kind == "family_prompt" and any(
+            asset.media_type in topic_thumbnails.VISUAL_TYPES and asset.size_bytes
+            for asset in assets.values()
+        ):
+            thumbnail = topic_thumbnails.issue(base_url, topic.id, actor)
         return {
-            **self.card(topic, None, prompt_id, question_id).model_dump(),
+            **self.card(topic, None, prompt_id, question_id, thumbnail=thumbnail).model_dump(),
             "media_version": topic.media_version, "media": media,
         }

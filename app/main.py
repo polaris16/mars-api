@@ -32,7 +32,10 @@ class MockStorageAccessFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple) and len(record.args) == 5:
             client, method, path, protocol, status = record.args
-            for prefix in ("/api/mock-storage/upload/", "/api/mock-storage/download/", "/api/avatars/"):
+            for prefix in (
+                "/api/mock-storage/upload/", "/api/mock-storage/download/",
+                "/api/avatars/", "/api/topics/thumbnails/",
+            ):
                 if isinstance(path, str) and path.startswith(prefix):
                     record.args = (client, method, prefix + "[redacted]", protocol, status)
                     break

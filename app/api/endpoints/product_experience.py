@@ -21,7 +21,7 @@ from app.schemas.product_experience import (
     IdSort,
     ImageAuthorization,
     ImageConfirmed,
-    ImageUpload,
+    TryOnImageUpload,
     Mode,
     NameSort,
     PhotoAuthorization,
@@ -410,7 +410,7 @@ def retire_product_version(ctx: Context, storage: Storage, product_id: Id, versi
     status_code=201,
     response_model=ImageAuthorization,
 )
-def authorize_catalog_image(ctx: Context, storage: Storage, body: ImageUpload):
+def authorize_catalog_image(ctx: Context, storage: Storage, body: TryOnImageUpload):
     return catalog.image_authorization(ctx, storage, body)
 
 

@@ -11,6 +11,7 @@ import os
 from datetime import datetime, timezone
 from http.client import IncompleteRead
 from pathlib import Path
+from typing import BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
@@ -494,6 +495,23 @@ class ObjectStorageService:
             raise HTTPException(status_code=409, detail="来源文件不存在") from None
         except (URLError, OSError, IncompleteRead):
             raise HTTPException(status_code=502, detail="无法读取来源文件") from None
+
+    def copy_object_to(self, key: str, output: BinaryIO, max_bytes: int, timeout: float) -> None:
+        """分块读取视频，避免为单张封面将整个源文件载入内存。"""
+        try:
+            source = (
+                self._local_path(key).open("rb") if self.mode == "mock"
+                else urlopen(self._presign("GET", key, 120), timeout=timeout)
+            )
+            with source:
+                remaining = max_bytes
+                while chunk := source.read(min(65536, remaining + 1)):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise HTTPException(413, "来源文件超过允许大小")
+                    output.write(chunk)
+        except (URLError, OSError, IncompleteRead):
+            raise HTTPException(502, "无法读取来源文件") from None
 
     def create_read_url(self, key: str, expires_in: int) -> str:
         if self.mode == "mock":

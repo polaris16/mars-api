@@ -37,9 +37,12 @@ from app.services.product_experience_demo import DEMO_PRODUCTS, demo_image_path,
 from app.services.product_media import (
     OUTPUT_TYPE,
     PERSON_UPLOAD_PREFIX,
+    PERSON_IMAGE,
+    PRODUCT_IMAGE,
     PRODUCT_ORIGINAL_PREFIX,
     PRODUCT_RESULT_PREFIX,
     decode_image,
+    decode_source_image,
     encode_jpeg,
 )
 from app.workers import import_product_demo
@@ -205,6 +208,100 @@ def _run_worker():
         assert product_experience_worker.run_next_preview(
             db, ObjectStorageService("http://testserver")
         )
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_aliyun_prepares_both_inputs_and_cleans_temporary_images(monkeypatch, success):
+    settings = get_settings().model_copy(
+        update={
+            "product_experience_private_oss_uploads_enabled": True,
+            "product_experience_aliyun_input_min_side": 100,
+            "product_experience_aliyun_input_max_side": 300,
+            "product_experience_aliyun_input_max_pixels": 40_000,
+            "product_experience_aliyun_input_max_bytes": 18_000,
+            "product_experience_aliyun_input_formats": ("jpeg",),
+        }
+    )
+    objects = {"portrait.png": _png("purple", (50, 1000)), "reference.png": _png("orange", (1200, 1600))}
+    originals = objects.copy()
+    uploaded, deleted = [], []
+
+    class Storage:
+        def for_asset(self, asset):
+            return self
+
+        def read_object(self, key, max_bytes, timeout):
+            return objects[key]
+
+        def write_generated_image(self, key, data, content_type, *, private):
+            assert private and key.startswith(f"{PERSON_UPLOAD_PREFIX}/normalized/")
+            assert content_type == "image/jpeg" and len(data) <= 18_000
+            with Image.open(BytesIO(data)) as image:
+                assert 100 <= image.width <= 300 and 100 <= image.height <= 300
+                assert image.width * image.height <= 40_000
+            objects[key] = data
+            uploaded.append(key)
+
+        def create_read_url(self, key, ttl):
+            assert key in objects
+            return f"https://oss.example.com/{key}?signed=example"
+
+        def delete_object(self, key):
+            deleted.append(key)
+            del objects[key]
+
+    class Client:
+        def __init__(self, config):
+            pass
+
+        def ai_try_on(self, request):
+            assert urlsplit(request.model_image_url).path.lstrip("/") == uploaded[0]
+            assert urlsplit(request.cloth_image_url).path.lstrip("/") == uploaded[1]
+            return SimpleNamespace(body=SimpleNamespace(
+                success=success, data=SimpleNamespace(image_url="https://example.aliyuncs.com/result.jpg"),
+                request_id="request-id",
+            ))
+
+    def asset(key, purpose, width, height):
+        return SimpleNamespace(object_key=key, purpose=purpose, width_px=width, height_px=height,
+                               content_type="image/png", size_bytes=len(objects[key]),
+                               content_sha256=sha256(objects[key]).hexdigest())
+
+    monkeypatch.setattr(aliyun_try_on, "is_configured", lambda _: True)
+    monkeypatch.setattr(aliyun_try_on, "Client", Client)
+    monkeypatch.setattr(aliyun_try_on, "_download_result", lambda *_: b"result")
+    photo = asset("portrait.png", PERSON_IMAGE, 50, 1000)
+    reference = asset("reference.png", PRODUCT_IMAGE, 1200, 1600)
+    if success:
+        assert aliyun_try_on.generate(settings, Storage(), photo, reference) == (b"result", "request-id")
+    else:
+        with pytest.raises(HTTPException) as exc:
+            aliyun_try_on.generate(settings, Storage(), photo, reference)
+        assert exc.value.status_code == 502
+    assert len(uploaded) == 2 and set(deleted) == set(uploaded)
+    assert objects == originals
+
+
+@pytest.mark.parametrize("fmt", ["bmp", "webp"])
+def test_try_on_source_accepts_provider_image_formats(fmt):
+    raw = BytesIO()
+    Image.new("RGB", (300, 320), "white").save(raw, format=fmt.upper())
+    with decode_source_image(raw.getvalue(), f"image/{fmt}", PERSON_IMAGE) as image:
+        assert image.size == (300, 320)
+
+
+def test_aliyun_input_compresses_under_size_limit():
+    settings = get_settings().model_copy(
+        update={
+            "product_experience_aliyun_input_max_bytes": 8_000,
+            "product_experience_aliyun_input_formats": ("jpeg",),
+        }
+    )
+    with Image.effect_noise((800, 800), 80).convert("RGB") as input_image:
+        data, fmt = aliyun_try_on._normalized_input(settings, input_image)
+    with Image.open(BytesIO(data)) as image:
+        assert fmt == "jpeg" and len(data) <= 8_000
+        assert 256 <= image.width < 800 and image.width == image.height
 
 
 def test_aliyun_try_on_worker_sends_signed_urls_and_persists_one_generation(product_setup, monkeypatch):
