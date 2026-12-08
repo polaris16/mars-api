@@ -519,6 +519,12 @@ class ObjectStorageService:
             return f"{self.public_base_url}/api/mock-storage/download/{token}"
         return self._presign("GET", key, expires_in)
 
+    # [新增] 仅原生阿里云 OSS 支持在读取签名中添加图片处理参数。
+    def create_image_preview_url(self, key: str, expires_in: int, process: str) -> str | None:
+        if self.sts is None:
+            return None
+        return self.sts.sign_url("GET", key, expires_in, params={"x-oss-process": process})
+
     def origin_url(self, key: str) -> str | None:
         if self.sts is None:
             return None

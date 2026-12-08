@@ -116,12 +116,18 @@ class AliyunOssSts:
             connect_timeout=10,
         )
 
-    def sign_url(self, method: str, key: str, ttl: int, headers: dict | None = None) -> str:
+    def sign_url(
+        self, method: str, key: str, ttl: int, headers: dict | None = None,
+        *, params: dict[str, str] | None = None,
+    ) -> str:
         # 原生 V4 默认签 x-oss-* 头，直传同时将 MIME 类型加入签名。
-        bucket = self._bucket()
-        if headers is None:
-            return bucket.sign_url(method, key, ttl, slash_safe=True)
-        return bucket.sign_url(method, key, ttl, headers=headers, slash_safe=True)
+        # [修改] 图片处理参数在签名前传给 SDK，原样参与签名。
+        options = {}
+        if headers is not None:
+            options["headers"] = headers
+        if params is not None:
+            options["params"] = params
+        return self._bucket().sign_url(method, key, ttl, slash_safe=True, **options)
 
     def require_no_versioning(self) -> None:
         try:

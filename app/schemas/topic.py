@@ -35,6 +35,8 @@ class TopicCardResponse(BaseModel):
     # [删除-旧] thumbnail_url_expires_at: datetime | None = None
     media_url: str | None = None
     media_url_expires_at: datetime | None = None
+    preview_url: str | None = None
+    preview_url_expires_at: datetime | None = None
     summary: str
     prompt: str
     category: str

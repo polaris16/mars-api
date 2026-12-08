@@ -90,6 +90,7 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     }).status_code == 200
     video_first = client.get(topic, headers=sender).json()
     assert video_first["media_url"] == video_first["media"][1]["url"]
+    assert video_first["preview_url"] is None and video_first["preview_url_expires_at"] is None
     video = client.get(video_first["media_url"])
     assert video.status_code == 200 and video.content == files[2]
     assert video.headers["content-type"] == "video/mp4"
@@ -108,6 +109,8 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     assert original.content == files[0]
     detail = client.get(topic, headers=recipient).json()
     assert detail["media_url"] == detail["media"][1]["url"]
+    assert detail["preview_url"] is None and detail["preview_url_expires_at"] is None
+    assert cards[0]["preview_url"] is None and cards[0]["preview_url_expires_at"] is None
     for item in (cards[0], detail):
         assert not {"icon_key", "icon_url_expires_at", "thumbnail_url", "thumbnail_url_expires_at"}.intersection(item)
     assert [item["media_type"] for item in detail["media"]] == ["audio", "image", "video"]
@@ -122,6 +125,7 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     empty = client.get(f"{TOPICS}/{text_draft['topic_id']}", headers=recipient).json()
     assert empty["media"] == [] and empty["prompt"] == "老巷子"
     assert empty["media_url"] is None and empty["media_url_expires_at"] is None
+    assert empty["preview_url"] is None and empty["preview_url_expires_at"] is None
     cards = client.get(f"{TOPICS}/recommended?mode=catalog&source=family_prompt&paginate=false",
                        headers=recipient).json()["items"]
     text_card = next(item for item in cards if item["id"] == text_draft["topic_id"])

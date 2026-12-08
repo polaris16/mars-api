@@ -1,6 +1,6 @@
 """[新增] 当前用户的系统话题推荐业务逻辑。"""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -8,6 +8,7 @@ from sqlalchemy import and_, case, exists, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.display_icons import resolve_display_icon
 from app.models import (
     FamilyPrompt, FamilyPromptPermission, InterestDomain, MediaAsset, MemoryInterviewQuestion,
@@ -21,6 +22,8 @@ from app.schemas.topic import (
 from app.services.benefit_common import select_page
 from app.services import topic_thumbnails
 from app.services.user_relationship_service import UserRelationshipService
+
+TOPIC_IMAGE_PREVIEW_PROCESS = "image/resize,w_1080/format,webp/quality,Q_80"
 
 
 def create_private_topic(db, kind, audience, title, prompt, *, actor=None, enabled=True):
@@ -152,13 +155,16 @@ class TopicService:
         )
 
     @staticmethod
-    def card(topic, recommendation_source=None, prompt_id=None, question_id=None, *, cover=None):
+    def card(topic, recommendation_source=None, prompt_id=None, question_id=None, *, cover=None,
+             preview=None):
         # [删除-旧] icon_key, icon_expiry = thumbnail or (topic.icon_key, None)
         # [删除-旧] thumbnail_url, thumbnail_expiry = thumbnail or (None, None)
         media_url, media_expiry = cover or (None, None)
+        preview_url, preview_expiry = preview or (None, None)
         return TopicCardResponse(
             # [删除-旧] id=topic.id, title=topic.title, icon_key=icon_key, icon_url_expires_at=icon_expiry,
             id=topic.id, title=topic.title, media_url=media_url, media_url_expires_at=media_expiry,
+            preview_url=preview_url, preview_url_expires_at=preview_expiry,
             summary=topic.summary,
             prompt=topic.prompt, category=topic.category, life_stage=topic.life_stage,
             participant_count=topic.participant_count, recommendation_source=recommendation_source,
@@ -225,6 +231,18 @@ class TopicService:
         return None
 
     @staticmethod
+    def _image_preview(asset, storage) -> tuple[str, datetime] | None:
+        # 视频及不支持原生 OSS 图片处理的存储继续使用原始地址。
+        if asset is None or asset.media_type != "image" or storage is None:
+            return None
+        if asset.storage_target_code is not None:
+            storage = storage.for_asset(asset)
+        ttl = get_settings().object_storage_read_ttl_seconds
+        expires_at = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=ttl)
+        url = storage.create_image_preview_url(asset.object_key, ttl, TOPIC_IMAGE_PREVIEW_PROCESS)
+        return (url, expires_at) if url else None
+
+    @staticmethod
     def _visible_row(db, actor, topic_id):
         row = db.execute(TopicService.visible_query(actor).where(Topic.id == topic_id)).one_or_none()
         if row is None:
@@ -279,7 +297,10 @@ class TopicService:
             if asset is not None:
                 view = MemoryService._asset_response(asset, storage)
                 cover = (view.download_url, view.url_expires_at)
-            cards.append(self.card(topic, None, prompt_id, question_id, cover=cover))
+            cards.append(self.card(
+                topic, None, prompt_id, question_id, cover=cover,
+                preview=self._image_preview(asset, storage),
+            ))
         return TopicRecommendationResponse(items=cards, page=page, page_size=size, total=total)
 
     def detail(self, db, actor, topic_id, storage):
@@ -308,6 +329,9 @@ class TopicService:
                 "duration_ms": asset.duration_ms, "width_px": asset.width_px, "height_px": asset.height_px,
             })
         return {
-            **self.card(topic, None, prompt_id, question_id, cover=cover).model_dump(),
+            **self.card(
+                topic, None, prompt_id, question_id, cover=cover,
+                preview=self._image_preview(cover_asset, storage),
+            ).model_dump(),
             "media_version": topic.media_version, "media": media,
         }
