@@ -12,7 +12,8 @@ from shutil import which
 from tempfile import TemporaryDirectory
 
 from fastapi import HTTPException
-from PIL import Image, ImageDraw, ImageOps
+# [删除-旧] from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageOps
 
 from app.core.config import get_settings
 from app.services.object_storage_service import ObjectStorageService
@@ -105,14 +106,15 @@ def render(assets) -> bytes | None:
     return None
 
 
-@lru_cache(maxsize=1)
-def default_image() -> bytes:
-    """Mock 下的本地图标回退，提供可直接加载的 JPEG。"""
-    img = Image.new("RGB", (96, 96), "#E7F3FF")
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((18, 23, 78, 73), radius=6, outline="#16456E", width=4)
-    draw.ellipse((30, 33, 41, 44), outline="#16456E", width=3)
-    draw.line([(20, 65), (38, 50), (50, 62), (61, 48), (76, 62)], fill="#16456E", width=4)
-    data = BytesIO()
-    img.save(data, format="JPEG", quality=82, optimize=True)
-    return data.getvalue()
+# [删除-旧] 缩略图不可生成时原先返回本地默认图标。
+# @lru_cache(maxsize=1)
+# def default_image() -> bytes:
+#     """Mock 下的本地图标回退，提供可直接加载的 JPEG。"""
+#     img = Image.new("RGB", (96, 96), "#E7F3FF")
+#     draw = ImageDraw.Draw(img)
+#     draw.rounded_rectangle((18, 23, 78, 73), radius=6, outline="#16456E", width=4)
+#     draw.ellipse((30, 33, 41, 44), outline="#16456E", width=3)
+#     draw.line([(20, 65), (38, 50), (50, 62), (61, 48), (76, 62)], fill="#16456E", width=4)
+#     data = BytesIO()
+#     img.save(data, format="JPEG", quality=82, optimize=True)
+#     return data.getvalue()

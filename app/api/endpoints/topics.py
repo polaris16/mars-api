@@ -165,7 +165,10 @@ def get_topic_thumbnail(token: Annotated[str, Path(max_length=130)], db: Db):
     # 取出媒体元数据后结束事务，生成视频帧时无需占用数据库连接。
     db.expunge_all()
     db.rollback()
-    thumbnail = topic_thumbnails.render(assets) or topic_thumbnails.default_image()
+    # [删除-旧] thumbnail = topic_thumbnails.render(assets) or topic_thumbnails.default_image()
+    thumbnail = topic_thumbnails.render(assets)
+    if thumbnail is None:
+        raise HTTPException(404, "点题封面不可访问")
     return Response(thumbnail, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 

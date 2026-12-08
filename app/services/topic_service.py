@@ -153,9 +153,12 @@ class TopicService:
 
     @staticmethod
     def card(topic, recommendation_source=None, prompt_id=None, question_id=None, *, thumbnail=None):
-        icon_key, icon_expiry = thumbnail or (topic.icon_key, None)
+        # [删除-旧] icon_key, icon_expiry = thumbnail or (topic.icon_key, None)
+        thumbnail_url, thumbnail_expiry = thumbnail or (None, None)
         return TopicCardResponse(
-            id=topic.id, title=topic.title, icon_key=icon_key, icon_url_expires_at=icon_expiry,
+            # [删除-旧] id=topic.id, title=topic.title, icon_key=icon_key, icon_url_expires_at=icon_expiry,
+            id=topic.id, title=topic.title, thumbnail_url=thumbnail_url,
+            thumbnail_url_expires_at=thumbnail_expiry,
             summary=topic.summary,
             prompt=topic.prompt, category=topic.category, life_stage=topic.life_stage,
             participant_count=topic.participant_count, recommendation_source=recommendation_source,

@@ -28,8 +28,11 @@ class TopicCardResponse(BaseModel):
 
     id: int
     title: str
-    icon_key: str
-    icon_url_expires_at: datetime | None = None
+    # [删除-旧] icon_key: str
+    # [删除-旧] icon_url_expires_at: datetime | None = None
+    # 只有家人点题的照片或视频提供封面。
+    thumbnail_url: str | None = None
+    thumbnail_url_expires_at: datetime | None = None
     summary: str
     prompt: str
     category: str

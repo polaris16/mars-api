@@ -217,6 +217,9 @@ def test_topic_recommendation_sort_and_full_mode(sessions):
         default = client.get(path).json()
         assert (default["page"], default["page_size"], default["total"]) == (1, 6, 21)
         assert [row["id"] for row in default["items"][:4]] == [1, 2, 3, 4]
+        for row in default["items"]:
+            assert "icon_key" not in row and "icon_url_expires_at" not in row
+            assert row["thumbnail_url"] is None and row["thumbnail_url_expires_at"] is None
         assert client.get(path, params={"sort": "participant_count_desc"}).json() == default
         assert client.get(path, params={"sort": "invalid"}).status_code == 422
 
