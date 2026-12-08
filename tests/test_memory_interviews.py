@@ -206,7 +206,7 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     system = client.get(catalog_url + "&source=system&paginate=false", headers=OWNER).json()["items"]
     assert system and follow_up.keys() == family_card.keys() == system[0].keys()
     for item in [follow_up, *system]:
-        assert item["thumbnail_url"] is None and item["thumbnail_url_expires_at"] is None
+        assert item["media_url"] is None and item["media_url_expires_at"] is None
         assert "icon_key" not in item and "icon_url_expires_at" not in item
     assert client.get(f"/api/topics/{follow_up['id']}", headers=VIEWER).status_code == 404
     assert client.get(f"/api/topics/{follow_up['id']}", headers=OWNER).json()["media"] == []

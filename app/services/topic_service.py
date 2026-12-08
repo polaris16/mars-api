@@ -152,13 +152,13 @@ class TopicService:
         )
 
     @staticmethod
-    def card(topic, recommendation_source=None, prompt_id=None, question_id=None, *, thumbnail=None):
+    def card(topic, recommendation_source=None, prompt_id=None, question_id=None, *, cover=None):
         # [删除-旧] icon_key, icon_expiry = thumbnail or (topic.icon_key, None)
-        thumbnail_url, thumbnail_expiry = thumbnail or (None, None)
+        # [删除-旧] thumbnail_url, thumbnail_expiry = thumbnail or (None, None)
+        media_url, media_expiry = cover or (None, None)
         return TopicCardResponse(
             # [删除-旧] id=topic.id, title=topic.title, icon_key=icon_key, icon_url_expires_at=icon_expiry,
-            id=topic.id, title=topic.title, thumbnail_url=thumbnail_url,
-            thumbnail_url_expires_at=thumbnail_expiry,
+            id=topic.id, title=topic.title, media_url=media_url, media_url_expires_at=media_expiry,
             summary=topic.summary,
             prompt=topic.prompt, category=topic.category, life_stage=topic.life_stage,
             participant_count=topic.participant_count, recommendation_source=recommendation_source,
@@ -215,6 +215,16 @@ class TopicService:
         )
 
     @staticmethod
+    def _first_visual_asset(topic, assets):
+        if topic.source_kind != "family_prompt":
+            return None
+        for asset_id in topic.media_asset_ids or ():
+            asset = assets.get(asset_id)
+            if asset is not None and asset.media_type in topic_thumbnails.VISUAL_TYPES and asset.size_bytes:
+                return asset
+        return None
+
+    @staticmethod
     def _visible_row(db, actor, topic_id):
         row = db.execute(TopicService.visible_query(actor).where(Topic.id == topic_id)).one_or_none()
         if row is None:
@@ -231,7 +241,10 @@ class TopicService:
         assets = {asset.id: asset for asset in db.scalars(self._visual_assets(ids))}
         return [assets[asset_id] for asset_id in ids if asset_id in assets]
 
-    def get_catalog(self, db, actor, source, page, size, *, paginate, sort, base_url):
+    def get_catalog(self, db, actor, source, page, size, *, paginate, sort, get_storage):
+        # 延迟初始化存储，让无封面的清单仍可独立读取。
+        from app.services.memory_service import MemoryService
+
         query = self.visible_query(actor, catalog=True)
         if source == "system":
             query = query.where(system_topics(actor))
@@ -253,17 +266,23 @@ class TopicService:
             asset_id for topic, _, _, _ in rows if topic.source_kind == "family_prompt"
             for asset_id in (topic.media_asset_ids or [])
         }
-        picture_ids = set(db.scalars(
-            self._visual_assets(family_asset_ids).with_only_columns(MediaAsset.id)
-        )) if family_asset_ids else set()
+        # [修改] 只为当页话题批量查找封面候选，按媒体数组顺序选取原件。
+        assets = (
+            {asset.id: asset for asset in db.scalars(self._visual_assets(family_asset_ids))}
+            if family_asset_ids else {}
+        )
+        storage = get_storage() if assets else None
         cards = []
         for topic, prompt_id, question_id, _ in rows:
-            use_cover = topic.source_kind == "family_prompt" and picture_ids.intersection(topic.media_asset_ids or [])
-            thumbnail = topic_thumbnails.issue(base_url, topic.id, actor) if use_cover else None
-            cards.append(self.card(topic, None, prompt_id, question_id, thumbnail=thumbnail))
+            asset = self._first_visual_asset(topic, assets)
+            cover = None
+            if asset is not None:
+                view = MemoryService._asset_response(asset, storage)
+                cover = (view.download_url, view.url_expires_at)
+            cards.append(self.card(topic, None, prompt_id, question_id, cover=cover))
         return TopicRecommendationResponse(items=cards, page=page, page_size=size, total=total)
 
-    def detail(self, db, actor, topic_id, storage, base_url):
+    def detail(self, db, actor, topic_id, storage):
         topic, prompt_id, question_id, _ = self._visible_row(db, actor, topic_id)
         # 避免通用话题服务与记忆服务的模块循环依赖。
         from app.services.memory_service import MemoryService
@@ -274,23 +293,21 @@ class TopicService:
             MediaAsset.upload_status.in_(("uploaded", "attached")),
         ))} if ids else {}
         media = []
+        cover_asset = self._first_visual_asset(topic, assets)
+        cover = None
         for asset_id in ids:
             asset = assets.get(asset_id)
             if asset is None:
                 continue
             view = MemoryService._asset_response(asset, storage)
+            if asset is cover_asset:
+                cover = (view.download_url, view.url_expires_at)
             media.append({
                 "asset_id": asset.id, "media_type": asset.media_type, "content_type": asset.content_type,
                 "url": view.download_url, "url_expires_at": view.url_expires_at,
                 "duration_ms": asset.duration_ms, "width_px": asset.width_px, "height_px": asset.height_px,
             })
-        thumbnail = None
-        if topic.source_kind == "family_prompt" and any(
-            asset.media_type in topic_thumbnails.VISUAL_TYPES and asset.size_bytes
-            for asset in assets.values()
-        ):
-            thumbnail = topic_thumbnails.issue(base_url, topic.id, actor)
         return {
-            **self.card(topic, None, prompt_id, question_id, thumbnail=thumbnail).model_dump(),
+            **self.card(topic, None, prompt_id, question_id, cover=cover).model_dump(),
             "media_version": topic.media_version, "media": media,
         }

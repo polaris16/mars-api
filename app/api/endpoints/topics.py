@@ -62,7 +62,7 @@ def get_recommended_topics(
         response.headers["Cache-Control"] = "no-store"
         return service.get_catalog(
             session, inspect(current_user).identity[0], source or "all", page, page_size,
-            paginate=paginate, sort=sort, base_url=str(request.base_url),
+            paginate=paginate, sort=sort, get_storage=lambda: get_object_storage_service(request),
         )
     if source is not None:
         raise HTTPException(422, "source 仅用于话题清单模式")
@@ -72,10 +72,9 @@ def get_recommended_topics(
 
 
 @router.get("/{topic_id}", response_model=TopicDetail, summary="查看话题与媒体")
-def get_topic(topic_id: Id, user: CurrentUser, db: Db, storage: Storage,
-              request: Request, response: Response):
+def get_topic(topic_id: Id, user: CurrentUser, db: Db, storage: Storage, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return TopicService().detail(db, inspect(user).identity[0], topic_id, storage, str(request.base_url))
+    return TopicService().detail(db, inspect(user).identity[0], topic_id, storage)
 
 
 # [新增] App 只使用话题 ID 开录，复用会话时返回 200。

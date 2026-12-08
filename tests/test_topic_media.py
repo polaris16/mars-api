@@ -42,10 +42,14 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     }).status_code == 404
     photo = BytesIO()
     Image.new("RGB", (800, 400), "#007744").save(photo, format="PNG")
-    files = (photo.getvalue(), b"RIFF" + bytes(4) + b"WAVE")
+    files = (
+        photo.getvalue(), b"RIFF" + bytes(4) + b"WAVE",
+        bytes.fromhex("00000018") + b"ftypisom",
+    )
     request = {"items": [
         upload_body("photo.png", "image", "image/png", files[0]),
         upload_body("song.wav", "audio", "audio/wav", files[1]),
+        upload_body("clip.mp4", "video", "video/mp4", files[2]),
     ]}
     configure(monkeypatch, {"east": STS_TARGET})
     blocked = client.post(f"{media}/batch-upload-authorizations", headers=sender, json=request)
@@ -61,8 +65,9 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
         {"client_file_id": grant["client_file_id"], "asset_id": grant["asset_id"]}
         for grant in grants
     ]})
-    assert [item["status"] for item in reply.json()["items"]] == ["uploaded", "uploaded"], reply.text
-    ids = [grant["asset_id"] for grant in reversed(grants)]
+    assert [item["status"] for item in reply.json()["items"]] == ["uploaded"] * 3, reply.text
+    image_id, audio_id, video_id = (grant["asset_id"] for grant in grants)
+    ids = [audio_id, image_id, video_id]
     request = {"media_asset_ids": ids, "expected_version": 0}
     assert client.put(f"{topic}/media", headers=sender, json=request).json() == {
         "media_asset_ids": ids, "media_version": 1,
@@ -78,35 +83,34 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
         "media_asset_ids": ids[:1], "expected_version": 1,
     }).status_code == 200
     audio_only = client.get(topic, headers=sender).json()
-    assert audio_only["thumbnail_url"] is None and audio_only["thumbnail_url_expires_at"] is None
+    assert audio_only["media_url"] is None and audio_only["media_url_expires_at"] is None
     assert [item["media_type"] for item in audio_only["media"]] == ["audio"]
     assert client.put(f"{topic}/media", headers=sender, json={
-        "media_asset_ids": ids, "expected_version": 2,
+        "media_asset_ids": [audio_id, video_id, image_id], "expected_version": 2,
+    }).status_code == 200
+    video_first = client.get(topic, headers=sender).json()
+    assert video_first["media_url"] == video_first["media"][1]["url"]
+    video = client.get(video_first["media_url"])
+    assert video.status_code == 200 and video.content == files[2]
+    assert video.headers["content-type"] == "video/mp4"
+    assert client.put(f"{topic}/media", headers=sender, json={
+        "media_asset_ids": ids, "expected_version": 3,
     }).status_code == 200
     assert client.post(f"{BASE}/{draft['id']}/send", headers=sender).status_code == 200
     assert client.put(f"{topic}/media", headers=sender, json=request).status_code == 409
     cards = client.get(f"{TOPICS}/recommended?mode=catalog&source=family_prompt&paginate=false",
                        headers=recipient).json()["items"]
     assert len(cards) == 1 and cards[0]["family_prompt_id"] == draft["id"]
-    assert cards[0]["source_kind"] == "family_prompt" and cards[0]["media_count"] == 2
-    thumbnail_url = cards[0]["thumbnail_url"]
-    assert cards[0]["thumbnail_url_expires_at"]
-    assert "icon_key" not in cards[0] and "icon_url_expires_at" not in cards[0]
-    thumbnail = client.get(thumbnail_url)
-    assert thumbnail.status_code == 200 and thumbnail.headers["content-type"] == "image/jpeg"
-    with Image.open(BytesIO(thumbnail.content)) as image:
-        assert image.size == (192, 96)
-        _, green, _ = image.getpixel((50, 50))
-        assert green > 100
-    invalid_url = thumbnail_url[:-1] + ("0" if not thumbnail_url.endswith("0") else "1")
-    assert client.get(invalid_url).status_code == 404
+    assert cards[0]["source_kind"] == "family_prompt" and cards[0]["media_count"] == 3
+    assert cards[0]["media_url_expires_at"]
+    original = client.get(cards[0]["media_url"])
+    assert original.status_code == 200 and original.headers["content-type"] == "image/png"
+    assert original.content == files[0]
     detail = client.get(topic, headers=recipient).json()
-    assert "/topics/thumbnails/" in detail["thumbnail_url"]
-    assert "icon_key" not in detail and "icon_url_expires_at" not in detail
-    with monkeypatch.context() as patch:
-        patch.setattr(topic_thumbnails, "render", lambda assets: None)
-        assert client.get(thumbnail_url).status_code == 404
-    assert [item["media_type"] for item in detail["media"]] == ["audio", "image"]
+    assert detail["media_url"] == detail["media"][1]["url"]
+    for item in (cards[0], detail):
+        assert not {"icon_key", "icon_url_expires_at", "thumbnail_url", "thumbnail_url_expires_at"}.intersection(item)
+    assert [item["media_type"] for item in detail["media"]] == ["audio", "image", "video"]
     assert client.get(detail["media"][0]["url"]).content == files[1]
     old_detail = client.get(f"{BASE}/{draft['id']}", headers=recipient).json()
     assert old_detail["media"]["type"] == "image"
@@ -117,14 +121,15 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     assert client.post(f"{BASE}/{text_draft['id']}/send", headers=sender).status_code == 200
     empty = client.get(f"{TOPICS}/{text_draft['topic_id']}", headers=recipient).json()
     assert empty["media"] == [] and empty["prompt"] == "老巷子"
-    assert empty["thumbnail_url"] is None and empty["thumbnail_url_expires_at"] is None
+    assert empty["media_url"] is None and empty["media_url_expires_at"] is None
     cards = client.get(f"{TOPICS}/recommended?mode=catalog&source=family_prompt&paginate=false",
                        headers=recipient).json()["items"]
     text_card = next(item for item in cards if item["id"] == text_draft["topic_id"])
-    assert text_card["thumbnail_url"] is None and text_card["thumbnail_url_expires_at"] is None
+    assert text_card["media_url"] is None and text_card["media_url_expires_at"] is None
     assert client.post(f"{RELATIONSHIPS}/{relation}/revoke", headers=recipient).status_code == 200
     assert client.get(topic, headers=recipient).status_code == 404
-    assert client.get(thumbnail_url).status_code == 404
+    assert client.get(f"{TOPICS}/recommended?mode=catalog&source=family_prompt",
+                      headers=recipient).json()["items"] == []
 
 
 def test_video_thumbnail_uses_first_frame(tmp_path, monkeypatch):
