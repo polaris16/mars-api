@@ -35,6 +35,7 @@ from app.schemas.memory import (
     FragmentRawTranscriptUpdate,
     FragmentSort,
     MediaAssetResponse,
+    MemorySessionKind,
     SessionCreate,
     SessionPatch,
     UploadAuthorizationRequest,
@@ -494,6 +495,8 @@ class MemoryService:
         sort: str,
         order: str,
         is_favorite: bool | None,
+        *,
+        session_kind: MemorySessionKind | None = None,
     ) -> dict:
         user_id = user.id
         filters = [
@@ -516,6 +519,8 @@ class MemoryService:
         ]
         if is_favorite is not None:
             filters.append(MemorySession.is_favorite.is_(is_favorite))
+        if session_kind is not None:
+            filters.append(MemorySession.session_kind == session_kind)
         # 带方向的排序值完整指定排序，早期 sort 与 order 组合继续有效。
         if sort.endswith(("_asc", "_desc")):
             sort, order = sort.rsplit("_", 1)
@@ -596,6 +601,7 @@ class MemoryService:
             items.append(
                 {
                     "id": row.id,
+                    "session_kind": row.session_kind,
                     "topic_id": row.topic_id,
                     "topic_title": topic_title,
                     "title": row.title,
@@ -2016,6 +2022,7 @@ class MemoryService:
         excerpt = self._latest_excerpt(session, row.id, owner)
         return {
             "id": row.id,
+            "session_kind": row.session_kind,
             "topic_id": row.topic_id,
             "topic_title": topic_title,
             "title": row.title,

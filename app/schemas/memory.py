@@ -21,6 +21,7 @@ Sha256 = Annotated[str, StringConstraints(pattern=r"^[A-Fa-f0-9]{64}$")]
 PG_INTEGER_MAX = (1 << 31) - 1
 PG_BIGINT_MAX = (1 << 63) - 1
 MemoryVisibility = Literal["public", "private", "secret"]
+MemorySessionKind = Literal["regular", "other"]
 # 会话列表兼容早期通过 order 指定方向的调用。
 SessionSort = Literal[
     "default",
@@ -79,6 +80,7 @@ class SessionSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(serialization_alias="session_id")
+    session_kind: MemorySessionKind
     topic_id: int | None
     topic_title: str | None = None
     title: str

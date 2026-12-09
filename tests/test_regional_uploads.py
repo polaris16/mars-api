@@ -392,6 +392,26 @@ def test_other_recording_uses_one_private_session_per_account(extraction_api, mo
 
     path = OLD + str(by_owner[1])
     assert client.get(path, headers=VIEWER).status_code == 404
+    history = OLD.rstrip("/")
+    mixed = client.get(history, headers=OWNER).json()
+    assert {row["session_kind"] for row in mixed["items"]} == {"regular", "other"}
+    own_other = client.get(
+        history, headers=OWNER, params={"session_kind": "other", "page_size": 1},
+    ).json()
+    assert own_other["total"] == 1
+    assert own_other["items"][0]["session_id"] == by_owner[1]
+    assert own_other["items"][0]["session_kind"] == "other"
+    regular = client.get(history, headers=OWNER, params={"session_kind": "regular"}).json()
+    assert regular["total"] == 2
+    assert all(row["session_kind"] == "regular" for row in regular["items"])
+    friend_other = client.get(history, headers=VIEWER, params={"session_kind": "other"}).json()
+    assert [row["session_id"] for row in friend_other["items"]] == [by_owner[2]]
+    assert client.get(history, headers=OWNER, params={"session_kind": "invalid"}).status_code == 422
+    assert client.get(path, headers=OWNER).json()["session_kind"] == "other"
+    renamed = client.patch(OLD + "11", headers=OWNER, json={"title": "我的回忆"})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["session_kind"] == "regular"
+    assert renamed.json()["title"] == "我的回忆"
     assert client.patch(path, headers=OWNER, json={"visibility": "public"}).status_code == 409
     assert client.delete(path, headers=OWNER).status_code == 409
 

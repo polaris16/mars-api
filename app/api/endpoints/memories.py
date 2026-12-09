@@ -43,6 +43,7 @@ from app.schemas.memory import (
     FragmentSort,
     MediaAssetPage,
     MediaAssetResponse,
+    MemorySessionKind,
     SessionCreate,
     SessionDetail,
     SessionPage,
@@ -111,8 +112,11 @@ def list_sessions(
     order: Literal["asc", "desc"] = "desc",
     is_favorite: bool | None = None,
     paginate: PaginateOnly = True,
+    session_kind: MemorySessionKind | None = None,
 ):
-    return service.list_sessions(db, user, page, page_size, sort, order, is_favorite)
+    return service.list_sessions(
+        db, user, page, page_size, sort, order, is_favorite, session_kind=session_kind,
+    )
 
 
 @router.get(

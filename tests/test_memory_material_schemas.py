@@ -40,6 +40,7 @@ def test_session_summary_maps_persisted_last_material_at_to_api_field():
     summary = SessionSummary.model_validate(
         SimpleNamespace(
             id=11,
+            session_kind="regular",
             topic_id=None,
             title="未命名",
             is_favorite=False,
@@ -49,6 +50,7 @@ def test_session_summary_maps_persisted_last_material_at_to_api_field():
     )
 
     assert summary.last_recorded_at == created_at
+    assert summary.session_kind == "regular"
     assert summary.model_dump()["last_recorded_at"] == created_at
 
 
