@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator, computed_field
 
 from app.schemas.attachment_upload import AttachmentItemFailed, AttachmentUploadItem
 from app.schemas.memory import PG_BIGINT_MAX
@@ -47,6 +47,11 @@ class TopicCardResponse(BaseModel):
     media_count: int = 0
     family_prompt_id: int | None = None
     interview_question_id: int | None = None
+
+    @computed_field
+    @property
+    def topic_id(self) -> int:
+        return self.id
 
 
 class TopicRecommendationResponse(BaseModel):

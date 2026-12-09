@@ -44,6 +44,7 @@ def test_list_users_returns_all_rows_including_soft_deleted():
     assert response.json() == [
         {
             "id": 1,
+            "user_id": 1,
             "username": "alice",
             "display_name": "Alice",
             "phone": "123",

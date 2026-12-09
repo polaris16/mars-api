@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, computed_field
 
 
 class UserResponse(BaseModel):
@@ -21,3 +21,8 @@ class UserResponse(BaseModel):
     updated_by: int | None
     updated_at: datetime
     is_del: bool
+
+    @computed_field
+    @property
+    def user_id(self) -> int:
+        return self.id

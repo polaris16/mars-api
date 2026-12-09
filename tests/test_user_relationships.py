@@ -565,6 +565,8 @@ def test_relative_contributor_requires_registration_and_personal_consent(client)
     row = created.json()
     assert row["consent_status"] == "pending" and row["is_eligible"]
     assert (row["session_member_id"], row["relationship_id"]) == (grant.json()["id"], relation_id)
+    assert grant.json()["member_id"] == grant.json()["id"]
+    assert row["contributor_id"] == row["id"]
     assert client.get(f"{CONTRIBUTORS}/me", headers=bob).json() == row
     assert client.get(CONTRIBUTORS, headers=bob).status_code == 403
 

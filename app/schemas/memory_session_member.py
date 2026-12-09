@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, computed_field
 
 MemberRole = Literal["viewer", "contributor", "editor", "delegate"]
 # 会话成员可按授权时间排序。
@@ -40,6 +40,11 @@ class MemberResponse(BaseModel):
     valid_until: datetime | None
     revoked_at: datetime | None
     revocation_reason: str | None
+
+    @computed_field
+    @property
+    def member_id(self) -> int:
+        return self.id
 
 
 class MemberPage(BaseModel):

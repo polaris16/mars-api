@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import (
+    computed_field,
     AliasChoices,
     BaseModel,
     ConfigDict,
@@ -94,6 +95,11 @@ class SessionSummary(BaseModel):
     duration_ms: int = 0
     transcript_excerpt: str | None = None
 
+    @computed_field
+    @property
+    def session_id(self) -> int:
+        return self.id
+
 
 class SessionPage(PageResponse):
     items: list[SessionSummary]
@@ -163,6 +169,11 @@ class MediaAssetResponse(BaseModel):
     created_at: datetime
     download_url: str | None = None
     url_expires_at: datetime | None = None
+
+    @computed_field
+    @property
+    def asset_id(self) -> int:
+        return self.id
 
 
 class MediaAssetPage(PageResponse):
@@ -272,6 +283,11 @@ class AttachmentResponse(BaseModel):
     sort_order: int
     created_at: datetime
 
+    @computed_field
+    @property
+    def attachment_id(self) -> int:
+        return self.id
+
 
 class FragmentResponse(BaseModel):
     id: int
@@ -286,6 +302,11 @@ class FragmentResponse(BaseModel):
     transcript_edited: str | None
     recorded_at: datetime
     attachments: list[AttachmentResponse] = Field(default_factory=list)
+
+    @computed_field
+    @property
+    def fragment_id(self) -> int:
+        return self.id
 
 
 class FragmentCreatedResponse(FragmentResponse):

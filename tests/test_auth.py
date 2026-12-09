@@ -149,7 +149,8 @@ def test_login_with_fixed_code_returns_bearer_token(client: TestClient):
     assert body["access_token"]
     assert body["token_type"] == "bearer"
     assert body["user"]["id"] == 1
-    assert set(body["user"]) == {"id", "display_name", "avatar_url"}
+    assert body["user"]["user_id"] == body["user"]["id"]
+    assert set(body["user"]) == {"id", "user_id", "display_name", "avatar_url"}
     assert body["is_new_user"] is False
     assert body["onboarding_completed"] is False
     assert datetime.fromisoformat(body["expires_at"].replace("Z", "+00:00")) > datetime.now(
@@ -270,7 +271,9 @@ def test_first_login_registers_user_and_later_login_reports_onboarding_state(cli
     assert first_login.status_code == 200
     assert first_login.json()["is_new_user"] is True
     assert first_login.json()["onboarding_completed"] is False
-    assert set(first_login.json()["user"]) == {"id", "display_name", "avatar_url"}
+    first_user = first_login.json()["user"]
+    assert first_user["user_id"] == first_user["id"]
+    assert set(first_user) == {"id", "user_id", "display_name", "avatar_url"}
     assert second_login.status_code == 200
     assert second_login.json()["is_new_user"] is False
     assert second_login.json()["onboarding_completed"] is False

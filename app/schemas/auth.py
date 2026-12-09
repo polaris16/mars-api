@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, computed_field
 
 # [新增] App 当前仅支持中国大陆手机号登录，后端按同一规则校验。
 MAINLAND_MOBILE_DIGITS = r"1[3-9][0-9]{9}"
@@ -23,6 +23,11 @@ class LoginUserResponse(BaseModel):
     id: int
     display_name: str | None
     avatar_url: str | None
+
+    @computed_field
+    @property
+    def user_id(self) -> int:
+        return self.id
 
 
 class LoginRequest(BaseModel):

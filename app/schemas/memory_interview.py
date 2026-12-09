@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, computed_field
 
 from app.schemas.memory import PG_BIGINT_MAX
 
@@ -71,6 +71,11 @@ class InterviewQuestionView(BaseModel):
     summary_job_id: int | None
     created_at: datetime
     answered_at: datetime | None
+
+    @computed_field
+    @property
+    def interview_question_id(self) -> int:
+        return self.id
 
 
 class InterviewReferenceView(BaseModel):

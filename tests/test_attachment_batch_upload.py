@@ -101,6 +101,9 @@ def test_batch_accepts_mixed_media_types(memory_api):
     listing = client.get(attachments, headers=owner)
     assert listing.status_code == 200, listing.text
     assert {row["asset"]["media_type"] for row in listing.json()} == {"image", "video", "audio"}
+    for row in listing.json():
+        assert row["attachment_id"] == row["id"]
+        assert row["asset"]["asset_id"] == row["asset"]["id"]
 
 
 def test_nine_files_complete_in_two_business_calls_and_replay_at_capacity(memory_api, monkeypatch):

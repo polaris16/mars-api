@@ -112,10 +112,13 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     assert detail["preview_url"] is None and detail["preview_url_expires_at"] is None
     assert cards[0]["preview_url"] is None and cards[0]["preview_url_expires_at"] is None
     for item in (cards[0], detail):
+        assert item["topic_id"] == item["id"] == draft["topic_id"]
         assert not {"icon_key", "icon_url_expires_at", "thumbnail_url", "thumbnail_url_expires_at"}.intersection(item)
     assert [item["media_type"] for item in detail["media"]] == ["audio", "image", "video"]
     assert client.get(detail["media"][0]["url"]).content == files[1]
     old_detail = client.get(f"{BASE}/{draft['id']}", headers=recipient).json()
+    assert old_detail["family_prompt_id"] == old_detail["id"] == draft["family_prompt_id"]
+    assert old_detail["sender"]["user_id"] == old_detail["sender"]["id"]
     assert old_detail["media"]["type"] == "image"
     text_draft = client.post(BASE, headers=sender, json={
         "permission_id": permission, "client_prompt_id": "c6e5c22b-d7fc-48c6-ab46-576454c7c221",

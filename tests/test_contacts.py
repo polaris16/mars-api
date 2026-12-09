@@ -197,7 +197,7 @@ def test_candidate_search_filters_relationships_and_returns_only_profiles(client
     assert search("1380000000")["items"] == []
     assert search("%_")["items"] == []
     assert search(" 13800000002 ")["items"] == [
-        {"id": 2, "display_name": "Bob", "avatar_url": "https://example.test/bob.jpg"}
+        {"id": 2, "user_id": 2, "display_name": "Bob", "avatar_url": "https://example.test/bob.jpg"}
     ]
     first = search("bo", page_size=1)
     assert first["total"] == 2 and first["items"][0]["id"] == 2
@@ -312,6 +312,7 @@ def test_new_contact_requests_show_messages_and_rejections_in_history(client):
     assert item["status"] == "pending" and item["created_at"] and item["resolved_at"] is None
     assert item["contact_user"] == {
         "id": 1,
+        "user_id": 1,
         "display_name": "Alice",
         "avatar_url": "https://example.test/alice.jpg",
     }
@@ -463,6 +464,7 @@ def test_invite_code_and_contact_lists_follow_both_accounts(client):
     assert incoming["total"] == outgoing["total"] == 1
     assert incoming["items"][0]["contact_user"] == {
         "id": 1,
+        "user_id": 1,
         "display_name": "Alice",
         "avatar_url": None,
     }
@@ -475,12 +477,14 @@ def test_invite_code_and_contact_lists_follow_both_accounts(client):
     accepted = client.post(f"{RELATIONSHIPS}/{row['id']}/accept", headers=bob)
     assert accepted.status_code == 200, accepted.text
     first, inverse = accepted.json()
+    assert inverse["relationship_id"] == inverse["id"]
     assert first["relationship_pair_id"] == inverse["relationship_pair_id"]
     assert inverse["relation_code"] == "contact_of"
     assert (inverse["subject_user_id"], inverse["related_user_id"]) == (2, 1)
     assert client.get(CONTACTS, headers=bob, params={"view": "incoming"}).json()["total"] == 0
     visible = client.get(CONTACTS, headers=bob, params={"keyword": "ali", "page_size": 1}).json()
     assert visible["total"] == 1 and visible["items"][0]["id"] == inverse["id"]
+    assert visible["items"][0]["relationship_id"] == inverse["id"]
     assert client.get(CONTACTS, headers=bob, params={"keyword": "%"}).json()["total"] == 0
     assert (
         client.get(CONTACTS, headers=bob, params={"page": 2, "page_size": 1}).json()["items"] == []

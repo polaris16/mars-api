@@ -189,6 +189,11 @@ def test_topic_recording_reads_and_saves_without_starting_from_app(extraction_ap
     put(client, grant.json(), wav)
     result = client.post(complete, headers=recipient, json=receipt)
     assert result.status_code == 200, result.text
+    fragment = result.json()
+    assert fragment["fragment_id"] == fragment["id"]
+    assert fragment["source_asset"]["asset_id"] == grant.json()["asset_id"]
+    summary = client.get(f"{MEMORY}/{fragment['session_id']}", headers=recipient).json()
+    assert summary["session_id"] == summary["id"] == fragment["session_id"]
     retry = client.post(complete, headers=recipient, json=receipt)
     assert retry.status_code == 200 and retry.json()["id"] == result.json()["id"]
     assert client.post(complete, headers=recipient,

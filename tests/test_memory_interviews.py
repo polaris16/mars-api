@@ -200,6 +200,8 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     url = f"{QUESTIONS}/{question_id}"
     follow_up, = client.get(catalog_url + "&source=ai_follow_up", headers=OWNER).json()["items"]
     assert follow_up["interview_question_id"] == question_id
+    question = client.get(url, headers=OWNER).json()
+    assert question["interview_question_id"] == question["id"] == question_id
     with factory.begin() as db:
         db.add(Topic(code="catalog-schema-test", title="故乡", summary="", prompt="说说您的故乡",
                      icon_key="mic", category="test"))
