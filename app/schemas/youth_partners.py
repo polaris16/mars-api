@@ -4,7 +4,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    AliasChoices, AwareDatetime, BaseModel, Field, StringConstraints, field_validator, model_validator,
+)
 
 from app.schemas.benefits import BenefitInput, Id, Name, OrderIndex, ShortReason
 from app.schemas.product_experience import ImageUpload
@@ -86,7 +88,7 @@ class SlotUpdate(BenefitInput):
 
 
 class ServiceLocationInput(BenefitInput):
-    id: Id | None = None
+    id: Id | None = Field(default=None, validation_alias=AliasChoices("id", "location_id"))
     name: Name
     area_code: Label
     time_zone: Annotated[str, StringConstraints(min_length=1, max_length=64)]
@@ -179,7 +181,7 @@ class PartnerDisplay(BaseModel):
 
 
 class PartnerApplicationView(PartnerDisplay):
-    id: int
+    id: int = Field(serialization_alias="partner_id")
     photo_asset_id: int | None
     status: PartnerStatus
     reviewed_at: datetime | None
@@ -268,4 +270,4 @@ class SlotsView(BaseModel):
 
 
 class ServiceLocationView(ServiceLocationInput):
-    id: int
+    id: int = Field(serialization_alias="location_id")

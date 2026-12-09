@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator, computed_field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.attachment_upload import AttachmentUploadItem
 from app.schemas.memory import PG_BIGINT_MAX
@@ -63,26 +63,16 @@ class FamilyPromptComplete(UploadReceipt):
 
 
 class PromptPerson(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="user_id")
     display_name: str | None
     avatar_url: str | None
 
-    @computed_field
-    @property
-    def user_id(self) -> int:
-        return self.id
-
 
 class PermissionView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="permission_id")
     recipient: PromptPerson
     sender: PromptPerson
     status: Literal["active", "inactive", "revoked"]
-
-    @computed_field
-    @property
-    def permission_id(self) -> int:
-        return self.id
 
 
 class PromptMedia(BaseModel):
@@ -95,7 +85,7 @@ class PromptMedia(BaseModel):
 class PromptView(BaseModel):
     topic_id: int
     media_count: int
-    id: int
+    id: int = Field(serialization_alias="family_prompt_id")
     title: str
     message: str | None
     status: PromptStatus
@@ -105,11 +95,6 @@ class PromptView(BaseModel):
     recording_status: RecordingStatus | None = None
     session_id: int | None = None
     completed_at: datetime | None = None
-
-    @computed_field
-    @property
-    def family_prompt_id(self) -> int:
-        return self.id
 
 
 class PromptStartView(BaseModel):
@@ -129,7 +114,7 @@ class PromptInterviewView(BaseModel):
 
 
 class PromptCompletedView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="family_prompt_id")
     recording_status: Literal["completed"]
     completed_at: datetime
     story_share_revoked_at: datetime | None
@@ -138,36 +123,21 @@ class PromptCompletedView(BaseModel):
     interview_error_code: str | None = None
     interview: PromptInterviewView | None = None
 
-    @computed_field
-    @property
-    def family_prompt_id(self) -> int:
-        return self.id
-
 
 class SharedRecordingView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="fragment_id")
     sequence_no: int
     transcript: str | None
     audio_url: str
     duration_ms: int | None
     url_expires_at: datetime
 
-    @computed_field
-    @property
-    def fragment_id(self) -> int:
-        return self.id
-
 
 class PromptStoryView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="family_prompt_id")
     title: str
     completed_at: datetime
     fragments: list[SharedRecordingView]
-
-    @computed_field
-    @property
-    def family_prompt_id(self) -> int:
-        return self.id
 
 
 class PromptMediaCompleteView(BaseModel):

@@ -30,7 +30,7 @@ class ExtractionRequest(BaseModel):
 
 
 class ExtractionJobResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="job_id")
     session_id: int
     source_fragment_id: int
     status: Literal["queued", "processing", "succeeded", "failed", "cancelled"]
@@ -53,10 +53,18 @@ class ExtractionJobPage(BaseModel):
     total: int
 
 
+# [新增] 元素和实体确认结果共用明确命名的实体引用。
+class MemoryEntityReference(BaseModel):
+    id: int = Field(serialization_alias="entity_id")
+    entity_type: str
+    display_name: str
+    relation_type: str
+
+
 class MemoryElementResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: int = Field(serialization_alias="element_id")
     session_id: int
     source_fragment_id: int
     processing_job_id: int | None
@@ -74,7 +82,7 @@ class MemoryElementResponse(BaseModel):
     review_status: ReviewStatus
     draft_version_id: int | None = None
     verification_status: VerificationStatus | None = None
-    entities: list[dict] = Field(default_factory=list)
+    entities: list[MemoryEntityReference] = Field(default_factory=list)
 
 
 class MemoryElementPage(BaseModel):

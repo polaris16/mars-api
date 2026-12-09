@@ -202,7 +202,7 @@ def test_recording_media_real_database_business_flow(monkeypatch):
         assert client.get("/api/recording-sessions").status_code == 401
         login = client.post("/api/auth/login", json={"phone": phone, "code": "123456"})
         assert login.status_code == 200, login.text
-        user_id = login.json()["user"]["id"]
+        user_id = login.json()["user"]["user_id"]
         headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
         recommended = client.get(
@@ -222,7 +222,7 @@ def test_recording_media_real_database_business_flow(monkeypatch):
             },
         )
         assert created_session.status_code == 201, created_session.text
-        session_id = created_session.json()["id"]
+        session_id = created_session.json()["session_id"]
 
         wav_one = pcm_wav(128)
         audio_one = upload_asset(
@@ -244,10 +244,10 @@ def test_recording_media_real_database_business_flow(monkeypatch):
         created_fragment = client.post(
             f"/api/recording-sessions/{session_id}/fragments",
             headers=headers,
-            json={"audio_asset_id": audio_one["id"], "transcript_raw": "今天想聊聊以前的工作。"},
+            json={"audio_asset_id": audio_one["asset_id"], "transcript_raw": "今天想聊聊以前的工作。"},
         )
         assert created_fragment.status_code == 201, created_fragment.text
-        fragment_id = created_fragment.json()["id"]
+        fragment_id = created_fragment.json()["fragment_id"]
         assert created_fragment.json()["sequence_no"] == 1
 
         updated_fragment = client.patch(
@@ -274,7 +274,7 @@ def test_recording_media_real_database_business_flow(monkeypatch):
         )
         assert duplicate.status_code == 200, duplicate.text
         assert duplicate.json()["reused"] is True
-        assert duplicate.json()["asset_id"] == audio_one["id"]
+        assert duplicate.json()["asset_id"] == audio_one["asset_id"]
 
         image_one_bytes = base64.b64decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWQAAAABJRU5ErkJggg=="
@@ -305,15 +305,15 @@ def test_recording_media_real_database_business_flow(monkeypatch):
             headers=headers,
             json={
                 "items": [
-                    {"asset_id": image_one["id"], "caption": "老照片", "sort_order": 1},
-                    {"asset_id": image_two["id"], "caption": "旧车票", "sort_order": 2},
+                    {"asset_id": image_one["asset_id"], "caption": "老照片", "sort_order": 1},
+                    {"asset_id": image_two["asset_id"], "caption": "旧车票", "sort_order": 2},
                 ]
             },
         )
         assert created_attachments.status_code == 201, created_attachments.text
-        attachment_one_id, attachment_two_id = [item["id"] for item in created_attachments.json()]
+        attachment_one_id, attachment_two_id = [item["attachment_id"] for item in created_attachments.json()]
         assert (
-            client.delete(f"/api/media-assets/{image_one['id']}", headers=headers).status_code
+            client.delete(f"/api/media-assets/{image_one['asset_id']}", headers=headers).status_code
             == 409
         )
 
@@ -339,11 +339,11 @@ def test_recording_media_real_database_business_flow(monkeypatch):
         )
         assert removed_attachment.status_code == 200
         assert (
-            client.delete(f"/api/media-assets/{image_two['id']}", headers=headers).status_code
+            client.delete(f"/api/media-assets/{image_two['asset_id']}", headers=headers).status_code
             == 200
         )
         assert (
-            client.get(f"/api/media-assets/{image_one['id']}", headers=headers).status_code == 200
+            client.get(f"/api/media-assets/{image_one['asset_id']}", headers=headers).status_code == 200
         )
 
         fragments = client.get(f"/api/recording-sessions/{session_id}/fragments", headers=headers)
@@ -359,14 +359,14 @@ def test_recording_media_real_database_business_flow(monkeypatch):
             "/api/media-assets", headers=headers, params={"page": 1, "page_size": 100}
         )
         assert media_page.status_code == 200
-        assert {row["id"] for row in media_page.json()["items"]} >= {
-            audio_one["id"],
-            image_one["id"],
+        assert {row["asset_id"] for row in media_page.json()["items"]} >= {
+            audio_one["asset_id"],
+            image_one["asset_id"],
         }
 
         session_list = client.get("/api/recording-sessions", headers=headers)
         assert session_list.status_code == 200
-        assert any(row["id"] == session_id for row in session_list.json()["items"])
+        assert any(row["session_id"] == session_id for row in session_list.json()["items"])
         detail = client.get(f"/api/recording-sessions/{session_id}", headers=headers)
         assert detail.status_code == 200, detail.text
         assert detail.json()["fragments"][0]["attachments"][0]["caption"] == "家里的老照片"
@@ -385,7 +385,7 @@ def test_recording_media_real_database_business_flow(monkeypatch):
             json={"title": f"{title_prefix}-待删除会话"},
         )
         assert auxiliary_session.status_code == 201, auxiliary_session.text
-        auxiliary_session_id = auxiliary_session.json()["id"]
+        auxiliary_session_id = auxiliary_session.json()["session_id"]
         direct_text = client.post(
             f"/api/recording-sessions/{auxiliary_session_id}/fragments",
             headers=headers,
@@ -410,27 +410,27 @@ def test_recording_media_real_database_business_flow(monkeypatch):
         imported_text = client.post(
             f"/api/recording-sessions/{auxiliary_session_id}/fragments",
             headers=headers,
-            json={"source_type": "text", "source_asset_id": text_asset["id"]},
+            json={"source_type": "text", "source_asset_id": text_asset["asset_id"]},
         )
         assert imported_text.status_code == 201, imported_text.text
-        assert imported_text.json()["source_asset"]["id"] == text_asset["id"]
+        assert imported_text.json()["source_asset"]["asset_id"] == text_asset["asset_id"]
 
         assert (
             client.delete(
-                f"/api/recording-sessions/{auxiliary_session_id}/fragments/{direct_text.json()['id']}",
+                f"/api/recording-sessions/{auxiliary_session_id}/fragments/{direct_text.json()['fragment_id']}",
                 headers=headers,
             ).status_code
             == 200
         )
         assert (
             client.delete(
-                f"/api/recording-sessions/{auxiliary_session_id}/fragments/{imported_text.json()['id']}",
+                f"/api/recording-sessions/{auxiliary_session_id}/fragments/{imported_text.json()['fragment_id']}",
                 headers=headers,
             ).status_code
             == 200
         )
         assert (
-            client.delete(f"/api/media-assets/{text_asset['id']}", headers=headers).status_code
+            client.delete(f"/api/media-assets/{text_asset['asset_id']}", headers=headers).status_code
             == 200
         )
 
@@ -448,10 +448,10 @@ def test_recording_media_real_database_business_flow(monkeypatch):
         auxiliary_fragment = client.post(
             f"/api/recording-sessions/{session_id}/fragments",
             headers=headers,
-            json={"audio_asset_id": audio_two["id"], "transcript_raw": "这段用于验证软删除。"},
+            json={"audio_asset_id": audio_two["asset_id"], "transcript_raw": "这段用于验证软删除。"},
         )
         assert auxiliary_fragment.status_code == 201, auxiliary_fragment.text
-        auxiliary_fragment_id = auxiliary_fragment.json()["id"]
+        auxiliary_fragment_id = auxiliary_fragment.json()["fragment_id"]
         assert auxiliary_fragment.json()["sequence_no"] == 2
         assert (
             client.delete(
@@ -461,7 +461,7 @@ def test_recording_media_real_database_business_flow(monkeypatch):
             == 200
         )
         assert (
-            client.delete(f"/api/media-assets/{audio_two['id']}", headers=headers).status_code
+            client.delete(f"/api/media-assets/{audio_two['asset_id']}", headers=headers).status_code
             == 200
         )
         assert (
@@ -480,8 +480,8 @@ def test_recording_media_real_database_business_flow(monkeypatch):
                 "deleted_session_id": auxiliary_session_id,
                 "active_fragment_id": fragment_id,
                 "soft_deleted_fragment_id": auxiliary_fragment_id,
-                "active_asset_ids": [audio_one["id"], image_one["id"]],
-                "soft_deleted_asset_ids": [image_two["id"], audio_two["id"]],
+                "active_asset_ids": [audio_one["asset_id"], image_one["asset_id"]],
+                "soft_deleted_asset_ids": [image_two["asset_id"], audio_two["asset_id"]],
             },
             ensure_ascii=False,
         )

@@ -345,8 +345,11 @@ def list_fragments(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     paginate: PaginateOnly = True,
     sort: FragmentSort = "default",
+    source_type: Literal["audio"] | None = None,
 ):
-    return service.list_fragments(db, user, session_id, page, page_size, storage, sort=sort)
+    return service.list_fragments(
+        db, user, session_id, page, page_size, storage, sort=sort, audio_only=source_type == "audio",
+    )
 
 
 @router.get(

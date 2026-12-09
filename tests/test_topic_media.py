@@ -27,7 +27,7 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     sender = login(client, "13800000002")
     relation = confirm_relationship(client, recipient, sender, user_id=2,
                                     kind="contact", code="contact_of")
-    permission = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["id"]
+    permission = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["permission_id"]
     draft = client.post(BASE, headers=sender, json={
         "permission_id": permission, "client_prompt_id": "c6e5c22b-d7fc-48c6-ab46-576454c7c220",
         "title": "旧照片和旧歌", "message": "记得哪一首歌？",
@@ -97,11 +97,11 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     assert client.put(f"{topic}/media", headers=sender, json={
         "media_asset_ids": ids, "expected_version": 3,
     }).status_code == 200
-    assert client.post(f"{BASE}/{draft['id']}/send", headers=sender).status_code == 200
+    assert client.post(f"{BASE}/{draft['family_prompt_id']}/send", headers=sender).status_code == 200
     assert client.put(f"{topic}/media", headers=sender, json=request).status_code == 409
     cards = client.get(f"{TOPICS}/recommended?mode=catalog&source=family_prompt&paginate=false",
                        headers=recipient).json()["items"]
-    assert len(cards) == 1 and cards[0]["family_prompt_id"] == draft["id"]
+    assert len(cards) == 1 and cards[0]["family_prompt_id"] == draft["family_prompt_id"]
     assert cards[0]["source_kind"] == "family_prompt" and cards[0]["media_count"] == 3
     assert cards[0]["media_url_expires_at"]
     original = client.get(cards[0]["media_url"])
@@ -112,26 +112,26 @@ def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):
     assert detail["preview_url"] is None and detail["preview_url_expires_at"] is None
     assert cards[0]["preview_url"] is None and cards[0]["preview_url_expires_at"] is None
     for item in (cards[0], detail):
-        assert item["topic_id"] == item["id"] == draft["topic_id"]
+        assert item["topic_id"] == draft["topic_id"] and "id" not in item
         assert not {"icon_key", "icon_url_expires_at", "thumbnail_url", "thumbnail_url_expires_at"}.intersection(item)
     assert [item["media_type"] for item in detail["media"]] == ["audio", "image", "video"]
     assert client.get(detail["media"][0]["url"]).content == files[1]
-    old_detail = client.get(f"{BASE}/{draft['id']}", headers=recipient).json()
-    assert old_detail["family_prompt_id"] == old_detail["id"] == draft["family_prompt_id"]
-    assert old_detail["sender"]["user_id"] == old_detail["sender"]["id"]
+    old_detail = client.get(f"{BASE}/{draft['family_prompt_id']}", headers=recipient).json()
+    assert old_detail["family_prompt_id"] == draft["family_prompt_id"] and "id" not in old_detail
+    assert old_detail["sender"]["user_id"] == 2 and "id" not in old_detail["sender"]
     assert old_detail["media"]["type"] == "image"
     text_draft = client.post(BASE, headers=sender, json={
         "permission_id": permission, "client_prompt_id": "c6e5c22b-d7fc-48c6-ab46-576454c7c221",
         "title": "老巷子",
     }).json()
-    assert client.post(f"{BASE}/{text_draft['id']}/send", headers=sender).status_code == 200
+    assert client.post(f"{BASE}/{text_draft['family_prompt_id']}/send", headers=sender).status_code == 200
     empty = client.get(f"{TOPICS}/{text_draft['topic_id']}", headers=recipient).json()
     assert empty["media"] == [] and empty["prompt"] == "老巷子"
     assert empty["media_url"] is None and empty["media_url_expires_at"] is None
     assert empty["preview_url"] is None and empty["preview_url_expires_at"] is None
     cards = client.get(f"{TOPICS}/recommended?mode=catalog&source=family_prompt&paginate=false",
                        headers=recipient).json()["items"]
-    text_card = next(item for item in cards if item["id"] == text_draft["topic_id"])
+    text_card = next(item for item in cards if item["topic_id"] == text_draft["topic_id"])
     assert text_card["media_url"] is None and text_card["media_url_expires_at"] is None
     assert client.post(f"{RELATIONSHIPS}/{relation}/revoke", headers=recipient).status_code == 200
     assert client.get(topic, headers=recipient).status_code == 404

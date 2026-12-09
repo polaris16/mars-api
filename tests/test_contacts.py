@@ -56,7 +56,7 @@ def test_confirmed_contacts_outlive_invitation_deadline(client, monkeypatch):
     assert pending.status_code == 201, pending.text
     row = pending.json()
     assert row["invitation_expires_at"] is not None
-    accepted = client.post(f"{RELATIONSHIPS}/{row['id']}/accept", headers=bob)
+    accepted = client.post(f"{RELATIONSHIPS}/{row['relationship_id']}/accept", headers=bob)
     assert accepted.status_code == 200, accepted.text
     assert len(accepted.json()) == 2
     for member in accepted.json():
@@ -71,7 +71,7 @@ def test_confirmed_contacts_outlive_invitation_deadline(client, monkeypatch):
         CONTACT_REQUESTS, headers=alice, params={"direction": "outgoing", "status": "accepted"}
     ).json()
     assert history["items"][0]["status"] == "accepted"
-    revoked = client.post(f"{RELATIONSHIPS}/{row['id']}/revoke", headers=alice)
+    revoked = client.post(f"{RELATIONSHIPS}/{row['relationship_id']}/revoke", headers=alice)
     assert revoked.status_code == 200, revoked.text
     assert client.get(CONTACTS, headers=bob).json()["total"] == 0
 
@@ -197,14 +197,14 @@ def test_candidate_search_filters_relationships_and_returns_only_profiles(client
     assert search("1380000000")["items"] == []
     assert search("%_")["items"] == []
     assert search(" 13800000002 ")["items"] == [
-        {"id": 2, "user_id": 2, "display_name": "Bob", "avatar_url": "https://example.test/bob.jpg"}
+        {"user_id": 2, "display_name": "Bob", "avatar_url": "https://example.test/bob.jpg"}
     ]
     first = search("bo", page_size=1)
-    assert first["total"] == 2 and first["items"][0]["id"] == 2
-    assert search("BO", page=2, page_size=1)["items"][0]["id"] == 3
+    assert first["total"] == 2 and first["items"][0]["user_id"] == 2
+    assert search("BO", page=2, page_size=1)["items"][0]["user_id"] == 3
     # [新增] 倒序先于分页，候选搜索继续限制全量查询。
-    assert search("BO", sort="name_desc", page_size=1)["items"][0]["id"] == 3
-    assert search("BO", sort="name_desc", page=2, page_size=1)["items"][0]["id"] == 2
+    assert search("BO", sort="name_desc", page_size=1)["items"][0]["user_id"] == 3
+    assert search("BO", sort="name_desc", page=2, page_size=1)["items"][0]["user_id"] == 2
     for options in ({"paginate": False}, {"sort": "unknown"}):
         assert (
             client.post(
@@ -212,7 +212,7 @@ def test_candidate_search_filters_relationships_and_returns_only_profiles(client
             ).status_code
             == 422
         )
-    assert search("BOW")["items"][0]["id"] == 3
+    assert search("BOW")["items"][0]["user_id"] == 3
     assert (
         client.post(
             CONTACT_SEARCH, headers=alice, json={"keyword": "Bo", "page_size": 21}
@@ -229,7 +229,7 @@ def test_candidate_search_filters_relationships_and_returns_only_profiles(client
     assert search("BO")["total"] == 1
     assert search("13800000002")["total"] == 0
     assert (
-        client.post(f"{RELATIONSHIPS}/{reverse.json()['id']}/accept", headers=alice).status_code
+        client.post(f"{RELATIONSHIPS}/{reverse.json()['relationship_id']}/accept", headers=alice).status_code
         == 200
     )
     assert search("Bob")["items"] == []
@@ -275,7 +275,7 @@ def test_new_contact_requests_show_messages_and_rejections_in_history(client):
     message = {"related_user_id": 2, "message": " 我是 Alice\n想和您聊聊 "}
     reply = client.post(CONTACT_REQUESTS, headers=alice, json=message)
     assert reply.status_code == 201, reply.text
-    request_id = reply.json()["id"]
+    request_id = reply.json()["relationship_id"]
     assert client.post(CONTACT_REQUESTS, headers=alice, json=message).status_code == 409
     assert (
         client.post(
@@ -293,7 +293,7 @@ def test_new_contact_requests_show_messages_and_rejections_in_history(client):
 
     common = {"direction": "incoming", "page_size": 1}
     page = client.get(CONTACT_REQUESTS, headers=bob, params=common).json()
-    assert page["total"] == 2 and page["items"][0]["request_id"] == another.json()["id"]
+    assert page["total"] == 2 and page["items"][0]["request_id"] == another.json()["relationship_id"]
     # [新增] 申请按时间升序后切页，不能关闭分页。
     ascending = client.get(
         CONTACT_REQUESTS, headers=bob, params={**common, "sort": "created_at_asc"}
@@ -311,7 +311,6 @@ def test_new_contact_requests_show_messages_and_rejections_in_history(client):
     assert item["request_id"] == request_id and item["message"] == "我是 Alice\n想和您聊聊"
     assert item["status"] == "pending" and item["created_at"] and item["resolved_at"] is None
     assert item["contact_user"] == {
-        "id": 1,
         "user_id": 1,
         "display_name": "Alice",
         "avatar_url": "https://example.test/alice.jpg",
@@ -328,7 +327,7 @@ def test_new_contact_requests_show_messages_and_rejections_in_history(client):
     (rejected,) = sent["items"]
     assert sent["total"] == 1 and rejected["request_id"] == request_id
     assert rejected["resolved_at"] and rejected["status"] == "rejected"
-    assert rejected["message"] == item["message"] and rejected["contact_user"]["id"] == 2
+    assert rejected["message"] == item["message"] and rejected["contact_user"]["user_id"] == 2
     filtered = client.get(CONTACT_REQUESTS, headers=bob, params={**common, "status": "rejected"})
     assert filtered.json()["items"][0]["request_id"] == request_id
     assert (
@@ -354,13 +353,13 @@ def test_contact_history_keeps_original_result_after_relationship_revocation(cli
         CONTACT_REQUESTS, headers=alice, json={"related_user_id": 2, "message": "老同学"}
     )
     assert invite.status_code == 201, invite.text
-    request_id = invite.json()["id"]
+    request_id = invite.json()["relationship_id"]
     accepted = client.post(f"{RELATIONSHIPS}/{request_id}/accept", headers=bob)
     assert accepted.status_code == 200, accepted.text
     original, inverse = accepted.json()
     with contextmanager(app.dependency_overrides[get_db])() as db:
-        assert db.get(UserRelationship, original["id"]).request_message == "老同学"
-        assert db.get(UserRelationship, inverse["id"]).request_message is None
+        assert db.get(UserRelationship, original["relationship_id"]).request_message == "老同学"
+        assert db.get(UserRelationship, inverse["relationship_id"]).request_message is None
 
     outgoing = {"direction": "outgoing"}
     # [删除-旧] first = client.get(CONTACT_REQUESTS, headers=alice, params=outgoing).json()
@@ -375,7 +374,7 @@ def test_contact_history_keeps_original_result_after_relationship_revocation(cli
     (kept,) = first["items"]
     assert kept["status"] == "accepted" and kept["resolved_at"]
     assert client.get(CONTACT_REQUESTS, headers=bob, params=accepted_filter).json()["total"] == 0
-    assert client.post(f"{RELATIONSHIPS}/{inverse['id']}/revoke", headers=bob).status_code == 200
+    assert client.post(f"{RELATIONSHIPS}/{inverse['relationship_id']}/revoke", headers=bob).status_code == 200
     assert client.get(CONTACTS, headers=alice).json()["total"] == 0
     # [删除-旧] assert client.get(CONTACT_REQUESTS, headers=alice, params=outgoing).json() == first
     assert client.get(CONTACT_REQUESTS, headers=alice, params=accepted_filter).json() == first
@@ -385,19 +384,19 @@ def test_contact_history_keeps_original_result_after_relationship_revocation(cli
     )
     assert withdrawn.status_code == 201, withdrawn.text
     assert (
-        client.post(f"{RELATIONSHIPS}/{withdrawn.json()['id']}/revoke", headers=alice).status_code
+        client.post(f"{RELATIONSHIPS}/{withdrawn.json()['relationship_id']}/revoke", headers=alice).status_code
         == 200
     )
     row = client.get(
         CONTACT_REQUESTS, headers=alice, params={**outgoing, "status": "withdrawn"}
     ).json()["items"][0]
-    assert row["request_id"] == withdrawn.json()["id"] and row["resolved_at"]
+    assert row["request_id"] == withdrawn.json()["relationship_id"] and row["resolved_at"]
 
     expired = client.post(
         CONTACT_REQUESTS, headers=alice, json={"related_user_id": 3, "message": "又见面了"}
     )
     assert expired.status_code == 201, expired.text
-    expired_id = expired.json()["id"]
+    expired_id = expired.json()["relationship_id"]
     with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
         db.get(UserRelationship, expired_id).invitation_expires_at = datetime.now(
             timezone.utc
@@ -408,7 +407,7 @@ def test_contact_history_keeps_original_result_after_relationship_revocation(cli
     assert row["request_id"] == expired_id and row["resolved_at"] is None
     assert client.get(CONTACT_REQUESTS, headers=alice, params=outgoing).json()["total"] == 0
     found = client.post(CONTACT_SEARCH, headers=alice, json={"keyword": "Carol"})
-    assert [item["id"] for item in found.json()["items"]] == [3]
+    assert [item["user_id"] for item in found.json()["items"]] == [3]
     assert (
         client.get(
             CONTACT_REQUESTS, headers=alice, params={**outgoing, "status": "pending"}
@@ -423,7 +422,7 @@ def test_contact_history_keeps_original_result_after_relationship_revocation(cli
     assert pending.status_code == 201, pending.text
     default_result = client.get(CONTACT_REQUESTS, headers=alice, params=outgoing).json()
     assert default_result["total"] == 1
-    assert default_result["items"][0]["request_id"] == pending.json()["id"]
+    assert default_result["items"][0]["request_id"] == pending.json()["relationship_id"]
     mixed = {**outgoing, "status": ["accepted", "expired"], "page_size": 1}
     page_one = client.get(CONTACT_REQUESTS, headers=alice, params=mixed).json()
     assert page_one["total"] == 2 and page_one["items"][0]["request_id"] == expired_id
@@ -463,28 +462,26 @@ def test_invite_code_and_contact_lists_follow_both_accounts(client):
     outgoing = client.get(CONTACTS, headers=alice, params={"view": "outgoing"}).json()
     assert incoming["total"] == outgoing["total"] == 1
     assert incoming["items"][0]["contact_user"] == {
-        "id": 1,
         "user_id": 1,
         "display_name": "Alice",
         "avatar_url": None,
     }
-    assert outgoing["items"][0]["contact_user"]["id"] == 2
+    assert outgoing["items"][0]["contact_user"]["user_id"] == 2
     legacy_message = client.get(
         CONTACT_REQUESTS, headers=bob, params={"direction": "incoming"}
     ).json()["items"][0]
-    assert legacy_message["request_id"] == row["id"] and legacy_message["message"] is None
-    assert client.post(f"{RELATIONSHIPS}/{row['id']}/accept", headers=carol).status_code == 404
-    accepted = client.post(f"{RELATIONSHIPS}/{row['id']}/accept", headers=bob)
+    assert legacy_message["request_id"] == row["relationship_id"] and legacy_message["message"] is None
+    assert client.post(f"{RELATIONSHIPS}/{row['relationship_id']}/accept", headers=carol).status_code == 404
+    accepted = client.post(f"{RELATIONSHIPS}/{row['relationship_id']}/accept", headers=bob)
     assert accepted.status_code == 200, accepted.text
     first, inverse = accepted.json()
-    assert inverse["relationship_id"] == inverse["id"]
+    assert "id" not in inverse
     assert first["relationship_pair_id"] == inverse["relationship_pair_id"]
     assert inverse["relation_code"] == "contact_of"
     assert (inverse["subject_user_id"], inverse["related_user_id"]) == (2, 1)
     assert client.get(CONTACTS, headers=bob, params={"view": "incoming"}).json()["total"] == 0
     visible = client.get(CONTACTS, headers=bob, params={"keyword": "ali", "page_size": 1}).json()
-    assert visible["total"] == 1 and visible["items"][0]["id"] == inverse["id"]
-    assert visible["items"][0]["relationship_id"] == inverse["id"]
+    assert visible["total"] == 1 and visible["items"][0]["relationship_id"] == inverse["relationship_id"]
     assert client.get(CONTACTS, headers=bob, params={"keyword": "%"}).json()["total"] == 0
     assert (
         client.get(CONTACTS, headers=bob, params={"page": 2, "page_size": 1}).json()["items"] == []
@@ -494,7 +491,7 @@ def test_invite_code_and_contact_lists_follow_both_accounts(client):
     assert client.post("/api/auth/logout", headers=bob).status_code == 200
     assert client.post(requests, headers=carol, json={"code": code}).status_code == 404
     assert client.get(CONTACTS, headers=alice).json()["total"] == 1
-    undone = client.post(f"{RELATIONSHIPS}/{first['id']}/revoke", headers=alice)
+    undone = client.post(f"{RELATIONSHIPS}/{first['relationship_id']}/revoke", headers=alice)
     assert undone.status_code == 200, undone.text
     assert {item["status"] for item in undone.json()} == {"revoked"}
     assert client.get(CONTACTS, headers=alice).json()["total"] == 0
@@ -517,12 +514,12 @@ def test_contact_list_excludes_expired_requests_and_non_contacts(client):
     )
     assert client.get(CONTACTS, headers=alice).json()["total"] == 0
     with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
-        db.get(UserRelationship, invited.json()["id"]).invitation_expires_at = datetime.now(
+        db.get(UserRelationship, invited.json()["relationship_id"]).invitation_expires_at = datetime.now(
             timezone.utc
         ) - timedelta(seconds=1)
     assert client.get(CONTACTS, headers=bob, params={"view": "incoming"}).json()["total"] == 0
     assert (
-        client.post(f"{RELATIONSHIPS}/{invited.json()['id']}/accept", headers=bob).status_code
+        client.post(f"{RELATIONSHIPS}/{invited.json()['relationship_id']}/accept", headers=bob).status_code
         == 409
     )
     assert client.post(RELATIONSHIPS, headers=alice, json=payload).status_code == 201
@@ -533,7 +530,7 @@ def test_contact_contributes_own_attachments_only_with_current_grant(extraction_
     members = f"{SESSION}/members"
     assert client.patch(SESSION, headers=OWNER, json={"visibility": "public"}).status_code == 200
     record = save_text(client, "我搬了家。")
-    fragment_id = record["id"]
+    fragment_id = record["fragment_id"]
     original = f"{FRAGMENTS}/{fragment_id}"
     attachments = f"/api/memory-fragments/{fragment_id}/attachments"
     relation_id = confirm_relationship(
@@ -555,7 +552,7 @@ def test_contact_contributes_own_attachments_only_with_current_grant(extraction_
     assert read.status_code == 201, read.text
     assert client.get(original, headers=VIEWER).status_code == 200
     assert client.get(SESSION, headers=OUTSIDER).status_code == 404
-    assert client.post(f"{members}/{read.json()['id']}/revoke", headers=OWNER).status_code == 200
+    assert client.post(f"{members}/{read.json()['member_id']}/revoke", headers=OWNER).status_code == 200
     assert client.get(original, headers=VIEWER).status_code == 404
 
     added = client.post(members, headers=OWNER, json={**grant, "role": "contributor"})
@@ -563,7 +560,7 @@ def test_contact_contributes_own_attachments_only_with_current_grant(extraction_
     assert client.get(original, headers=VIEWER).status_code == 200
     contributor = client.post(f"{SESSION}/contributors", headers=OWNER, json={"user_id": 2})
     assert contributor.status_code == 201, contributor.text
-    consent = f"{SESSION}/contributors/{contributor.json()['id']}/consent"
+    consent = f"{SESSION}/contributors/{contributor.json()['contributor_id']}/consent"
     raw = b"\x89PNG\r\n\x1a\nphoto"
     upload_url = "/api/media-assets/upload-authorizations"
     request = {
@@ -620,7 +617,7 @@ def test_contact_contributes_own_attachments_only_with_current_grant(extraction_
         )
         linked = client.post(attachments, headers=headers, json={"items": [{"asset_id": asset_id}]})
         assert linked.status_code == 201, linked.text
-        return f"{attachments}/{linked.json()[0]['id']}"
+        return f"{attachments}/{linked.json()[0]['contributor_id']}"
 
     owned = attach(OWNER, raw)
     contributed = attach(VIEWER, raw + b"-friend")

@@ -128,7 +128,7 @@ def test_chat_keeps_order_while_paging_and_tracks_read_progress(chat, monkeypatc
         saved = send_text(client, path, alice if seq % 2 else bob, f"消息 {seq}")
         assert saved["sequence_no"] == seq
     listing = request(client, "GET", CHAT, bob)["items"][0]
-    assert listing["peer"]["id"] == 1 and listing["unread_count"] == 18
+    assert listing["peer"]["user_id"] == 1 and listing["unread_count"] == 18
     latest = request(client, "GET", path, bob)
     assert latest["has_more"]
     assert [item["sequence_no"] for item in latest["items"]] == list(range(6, 36))

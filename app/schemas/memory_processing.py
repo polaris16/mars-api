@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_serializer, model_validator
 
-from app.schemas.memory_extraction import Id, MemoryElementResponse
+from app.schemas.memory_extraction import Id, MemoryElementResponse, MemoryEntityReference
 
 MAX_SOURCE_CHARS = 500_000
 MAX_DRAFT_PARAGRAPHS = 300
@@ -198,7 +198,7 @@ class ProcessingJobResponse(BaseModel):
 
 
 class DraftVersionSummary(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="draft_version_id")
     source_revision_id: int
     base_version_id: int | None
     origin: Literal["model", "owner"]
@@ -206,7 +206,7 @@ class DraftVersionSummary(BaseModel):
 
 
 class DraftParagraphResponse(BaseModel):
-    id: UUID
+    id: UUID = Field(serialization_alias="paragraph_id")
     text: str
     owner_edited: bool
     source_references: list[dict]
@@ -222,7 +222,7 @@ class DraftVersionPage(Pagination):
 
 
 class EntityLabel(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="entity_id")
     display_name: str
 
 
@@ -240,7 +240,7 @@ class EntityDetail(EntitySummary):
 
 
 class EntityCandidateResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="candidate_id")
     revision: int
     mention_text: str
     element_id: int
@@ -255,10 +255,10 @@ class EntityCandidatePage(Pagination):
 
 
 class CandidateResolutionResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="resolution_id")
     candidate_id: int
     action: Literal["link_existing", "create_new", "reject_match"]
     entity_id: int
     revision: int
     status: Literal["pending", "resolved"]
-    entities: list[dict]
+    entities: list[MemoryEntityReference]

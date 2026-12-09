@@ -129,9 +129,9 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
     day = start.date().isoformat()
     send(client, "PUT", f"{CALENDAR}/{day}", partner, {"version": 0, **PLAN})
     base = f"{USER}/benefit-balances/{balance}"
-    slots = f"{base}/youth-partners/{partner_id}/slots?location_id={location['id']}"
+    slots = f"{base}/youth-partners/{partner_id}/slots?location_id={location['location_id']}"
     daily = f"{base}/youth-partners/{partner_id}/booking-calendar"
-    calendar = send(client, "GET", f"{daily}?location_id={location['id']}", customer)
+    calendar = send(client, "GET", f"{daily}?location_id={location['location_id']}", customer)
     assert len(calendar["days"]) == 7 and not calendar["days"][0]["slots"]
     when = calendar["days"][1]
     assert when["date"] == day and when["available_count"] == 2
@@ -140,11 +140,11 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
     second = when["slots"][1]
     assert second["ends_at"][11:16] == "11:55"
     assert len(send(client, "GET", slots, customer)["slots"]) == 2
-    send(client, "GET", f"{daily}?location_id={location['id']}", partner, expected=404)
+    send(client, "GET", f"{daily}?location_id={location['location_id']}", partner, expected=404)
     booking_path = f"{base}/youth-partner-bookings"
     body = {
         "partner_id": partner_id,
-        "location_id": location["id"],
+        "location_id": location["location_id"],
         "starts_at": second["starts_at"],
     }
     send(
@@ -160,12 +160,12 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
         uuid4(),
     )
     booked = send(client, "POST", booking_path, customer, body, 201, uuid4())
-    updated = send(client, "GET", f"{daily}?location_id={location['id']}", customer)["days"][1]
+    updated = send(client, "GET", f"{daily}?location_id={location['location_id']}", customer)["days"][1]
     assert updated["available_count"] == 1
     assert updated["slots"][1] == {**second, "status": "occupied"}
     blocked = send(client, "PUT", f"{CALENDAR}/{day}", partner, {"version": 1, **CLOSED}, 409)
     assert blocked["code"] == "appointment_slot_in_use"
-    place_input = {key: value for key, value in location.items() if key != "id"}
+    place_input = {key: value for key, value in location.items() if key != "location_id"}
     places = send(
         client,
         "PUT",
@@ -178,10 +178,10 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
             ]
         },
     )
-    other = next(p for p in places if p["id"] != location["id"])
-    farther = send(client, "GET", f"{daily}?location_id={other['id']}", customer)["days"][1]
+    other = next(p for p in places if p["location_id"] != location["location_id"])
+    farther = send(client, "GET", f"{daily}?location_id={other['location_id']}", customer)["days"][1]
     assert [s["starts_at"][11:16] for s in farther["slots"]] == ["11:10"]
-    release = f"{FULFILL}/{booked['id']}/youth-partner-actions"
+    release = f"{FULFILL}/{booked['order_id']}/youth-partner-actions"
     send(
         client,
         "POST",
@@ -194,7 +194,7 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
         },
         key=uuid4(),
     )
-    reopened = send(client, "GET", f"{daily}?location_id={location['id']}", customer)["days"][1]
+    reopened = send(client, "GET", f"{daily}?location_id={location['location_id']}", customer)["days"][1]
     assert reopened["available_count"] == 2
 
 
@@ -214,7 +214,7 @@ def test_booking_calendar_groups_published_starts_in_location_time_zone(benefits
         },
     )
     assert published["booking_start_times"] == ["21:40"]
-    url = f"{USER}/benefit-balances/{balance}/youth-partners/{partner_id}/booking-calendar?location_id={location['id']}"
+    url = f"{USER}/benefit-balances/{balance}/youth-partners/{partner_id}/booking-calendar?location_id={location['location_id']}"
     result = send(client, "GET", url, customer)["days"][2]
     assert result["date"] == (start.date() + timedelta(days=1)).isoformat()
     assert result["slots"][0]["starts_at"][11:16] == "05:40"
@@ -270,14 +270,14 @@ def test_recipient_overlap_is_blocked_across_partners_and_balances(benefits):
         201,
         uuid4(),
     )["items"][0]["grant_id"]
-    place_input = {key: value for key, value in location.items() if key != "id"}
+    place_input = {key: value for key, value in location.items() if key != "location_id"}
     new_place = send(
         client,
         "PUT",
         f"{organization}/benefit-grants/{grant}/service-locations",
         admin,
         {"items": [place_input]},
-    )[0]["id"]
+    )[0]["location_id"]
     other_balance = send(
         client, "POST", f"{USER}/benefit-claims", customer, {"grant_id": grant}, 201
     )["cards"][0]["balance_id"]
@@ -287,7 +287,7 @@ def test_recipient_overlap_is_blocked_across_partners_and_balances(benefits):
         "POST",
         f"{USER}/benefit-balances/{balance}/youth-partner-bookings",
         customer,
-        {"partner_id": first, "location_id": location["id"], "starts_at": starts_at},
+        {"partner_id": first, "location_id": location["location_id"], "starts_at": starts_at},
         201,
         uuid4(),
     )

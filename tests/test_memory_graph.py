@@ -27,7 +27,7 @@ def _timeline(client, headers=OWNER, **params):
 
 def _answer(client, action, **values):
     (question,) = client.get(REVIEW_QUESTIONS, headers=OWNER).json()["items"]
-    reply = client.post(f"{REVIEW_QUESTIONS}/{question['id']}/answers", headers=OWNER, json={
+    reply = client.post(f"{REVIEW_QUESTIONS}/{question['review_question_id']}/answers", headers=OWNER, json={
         "expected_revision": question["revision"], "action": action, **values,
     })
     assert reply.status_code == 202, reply.text
@@ -36,7 +36,7 @@ def _answer(client, action, **values):
 
 def _choose_label(client, label):
     (question,) = client.get(REVIEW_QUESTIONS, headers=OWNER).json()["items"]
-    option = next(item["id"] for item in question["options"] if item["label"] == label)
+    option = next(item["option_id"] for item in question["options"] if item["label"] == label)
     return _answer(client, "confirm", selected_option_id=option)
 
 
@@ -195,7 +195,7 @@ def test_graph_reuses_event_id_and_filters_superseded_sources_before_worker(extr
     (current,) = _timeline(client)["items"]
     assert current["node_id"] == original["node_id"]
     proof = client.get(f"{GRAPH}/evidence", headers=OWNER, params={"node_id": current["node_id"]}).json()
-    assert {item["draft_version_id"] for item in proof["items"]} == {revised["id"]}
+    assert {item["draft_version_id"] for item in proof["items"]} == {revised["draft_version_id"]}
     assert client.post(VALIDATION_JOBS, headers=OWNER, json={"action": "rebuild"}).status_code == 202
     _run_review(factory)
     with factory() as db:

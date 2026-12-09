@@ -9,12 +9,17 @@ from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import Settings, get_settings
+from app.models import MemoryFragment, MemorySession
 from app.services import aliyun_oss_sts
 from app.services.object_storage_service import ObjectStorageService
 from app.services.memory_extraction_service import MemoryExtractionService, Source
 from test_attachment_batch_upload import PNG, client, login, memory_api
+from test_memory_extraction import OWNER, VIEWER, extraction_api
+from test_user_relationships import CONTRIBUTORS, register_material_contributor
 
 V2 = "/api/v2/recording-sessions/"
 OLD = "/api/recording-sessions/"
@@ -275,12 +280,153 @@ def test_source_routes_pin_target_and_legacy_reads_it(memory_api, monkeypatch):
         headers=owner,
     )
     assert confirmation.status_code == 200, confirmation.text
-    assert client.post(complete, json=payload, headers=owner).json()["id"] == asset_id
+    assert client.post(complete, json=payload, headers=owner).json()["asset_id"] == asset_id
     fragment = {"source_type": "audio", "source_asset_id": asset_id}
     assert client.post(OLD + "12/fragments", json=fragment, headers=owner).status_code == 404
     assert client.post(OLD + "11/fragments", json=fragment, headers=owner).status_code == 201
     legacy = client.get(f"/api/media-assets/{asset_id}", headers=owner).json()
     assert client.get(legacy["download_url"]).content == wav
+
+
+def test_session_material_upload_mixes_recording_and_attachment(extraction_api, monkeypatch):
+    client, _ = extraction_api
+    owner = OWNER
+    configure(monkeypatch)
+    base = V2 + "11/material-uploads"
+    image = PNG + b"unified"
+    wav = b"RIFF\x00\x00\x00\x00WAVE"
+    items = [
+        {**upload_body("photo.png", "image", "image/png", image), "purpose": "attachment"},
+        {**upload_body("story.wav", "audio", "audio/wav", wav), "purpose": "recording"},
+    ]
+    response = client.post(base + "/batch", headers=owner, json={"items": items})
+    assert response.status_code == 200, response.text
+    grants = response.json()["items"]
+    assert [grant["client_file_id"] for grant in grants] == [item["client_file_id"] for item in items]
+    for grant, content in zip(grants, (image, wav)):
+        assert grant["status"] == "upload_required", grant
+        put(client, grant, content)
+
+    receipts = [
+        dict(client_file_id=item["client_file_id"], purpose=item["purpose"], asset_id=grant["asset_id"])
+        for item, grant in zip(items, grants)
+    ]
+    complete = base + "/batch-complete"
+    first = client.post(complete, headers=owner, json={"items": receipts})
+    assert first.status_code == 200, first.text
+    attached, saved = first.json()["items"]
+    assert attached["status"] == "attached", attached
+    assert saved["status"] == "saved", saved
+    retry = client.post(complete, headers=owner, json={"items": receipts}).json()["items"]
+    assert retry[0]["attachment_id"] == attached["attachment_id"]
+    assert retry[1]["fragment_id"] == saved["fragment_id"]
+    listing = client.get(OLD + "11/fragments?source_type=audio", headers=owner).json()
+    assert [item["fragment_id"] for item in listing["items"]] == [saved["fragment_id"]]
+
+    wrong = client.post(
+        V2 + "12/material-uploads/batch-complete", headers=owner, json={"items": receipts},
+    )
+    assert wrong.status_code == 200
+    assert [item["status"] for item in wrong.json()["items"]] == ["failed", "failed"]
+
+
+def test_other_recording_uses_one_private_session_per_account(extraction_api, monkeypatch):
+    client, factory = extraction_api
+    configure(monkeypatch)
+    base = V2 + "other/material-uploads"
+    wav = b"RIFF\x00\x00\x00\x00WAVE"
+    item = upload_body("clip.wav", "audio", "audio/wav", wav)
+    refused = client.post(
+        base + "/batch", headers=OWNER, json={"items": [{**item, "session_id": 11}]},
+    )
+    assert refused.status_code == 422
+    pending = client.post(
+        base + "/batch-complete", headers=OWNER,
+        json={"items": [{"client_file_id": item["client_file_id"], "asset_id": 1}]},
+    )
+    assert pending.status_code == 404
+
+    def authorize(headers, file):
+        reply = client.post(base + "/batch", headers=headers, json={"items": [file]})
+        assert reply.status_code == 200, reply.text
+        grant = reply.json()["items"][0]
+        assert grant["status"] == "upload_required", grant
+        return grant
+
+    first = authorize(OWNER, item)
+    assert authorize(OWNER, item)["asset_id"] == first["asset_id"]
+    put(client, first, wav)
+    receipt = {"client_file_id": item["client_file_id"], "asset_id": first["asset_id"]}
+    second_content = wav + b"second"
+    second = authorize(OWNER, upload_body("other.wav", "audio", "audio/wav", second_content))
+    put(client, second, second_content)
+    authorize(VIEWER, item)
+    stolen = client.post(base + "/batch-complete", headers=VIEWER, json={"items": [receipt]})
+    assert stolen.json()["items"][0]["status"] == "failed"
+
+    reply = client.post(
+        base + "/batch-complete", headers=OWNER, json={"items": [
+            receipt, {"client_file_id": second["client_file_id"], "asset_id": second["asset_id"]},
+        ]},
+    )
+    assert reply.status_code == 200, reply.text
+    saved = reply.json()["items"]
+    assert [row["status"] for row in saved] == ["saved", "saved"]
+    retry = client.post(base + "/batch-complete", headers=OWNER, json={"items": [receipt]})
+    assert retry.json()["items"][0]["fragment_id"] == saved[0]["fragment_id"]
+
+    with factory() as db:
+        others = db.scalars(
+            select(MemorySession).where(MemorySession.session_kind == "other")
+        ).all()
+        by_owner = {row.owner_user_id: row.id for row in others}
+        assert len(others) == 2 and set(by_owner) == {1, 2}
+        assert all(row.topic_id is None and row.visibility == "secret" for row in others)
+        assert all(
+            db.get(MemoryFragment, item["fragment_id"]).session_id == by_owner[1] for item in saved
+        )
+        assert db.get(MemorySession, 11).session_kind == "regular"
+        with pytest.raises(IntegrityError), db.begin_nested():
+            db.add(MemorySession(owner_user_id=1, session_kind="other", visibility="secret"))
+            db.flush()
+
+    path = OLD + str(by_owner[1])
+    assert client.get(path, headers=VIEWER).status_code == 404
+    assert client.patch(path, headers=OWNER, json={"visibility": "public"}).status_code == 409
+    assert client.delete(path, headers=OWNER).status_code == 409
+
+
+def test_session_material_upload_respects_friend_contribution(memory_api, monkeypatch):
+    client, owner, _ = memory_api
+    configure(monkeypatch)
+    friend = login(client, "13800000002")
+    _, _, contributor_id = register_material_contributor(client, owner, friend, "contributor")
+    consent = f"{CONTRIBUTORS}/{contributor_id}/consent"
+    assert client.patch(consent, headers=friend, json={"consent_status": "accepted"}).status_code == 200
+    image = PNG + b"friend"
+    items = [
+        {**upload_body("photo.png", "image", "image/png", image), "purpose": "attachment"},
+        {
+            **upload_body("recording.wav", "audio", "audio/wav", b"RIFF\x00\x00\x00\x00WAVE"),
+            "purpose": "recording",
+        },
+    ]
+    base = V2 + "11/material-uploads"
+    reply = client.post(f"{base}/batch", headers=friend, json={"items": items})
+    assert reply.status_code == 200, reply.text
+    attachment, recording = reply.json()["items"]
+    assert recording["status"] == "failed"
+    put(client, attachment, image)
+    receipt = {
+        "purpose": "attachment",
+        "client_file_id": attachment["client_file_id"],
+        "asset_id": attachment["asset_id"],
+    }
+    saved = client.post(f"{base}/batch-complete", headers=friend, json={"items": [receipt]})
+    assert saved.json()["items"][0]["status"] == "attached"
+    assert client.patch(consent, headers=friend, json={"consent_status": "withdrawn"}).status_code == 200
+    retry = client.post(f"{base}/batch-complete", headers=friend, json={"items": [receipt]})
+    assert retry.json()["items"][0]["error"]["code"] == "contribution_not_allowed"
 
 
 def test_regional_batch_uses_allowed_fallback_and_isolates_dedup(memory_api, monkeypatch):

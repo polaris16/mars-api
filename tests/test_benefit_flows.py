@@ -16,7 +16,7 @@ from app.core.config import get_settings
 from app.db.database import get_db
 from app.main import app
 from app.models import Base, BenefitBalance, BenefitGrant, BenefitPurchaseBatch, BenefitServiceOrder
-from app.services import benefit_orders
+from app.services import benefit_grants, benefit_orders
 from app.workers import benefits as benefit_worker
 from test_user_relationships import client, login
 
@@ -48,6 +48,8 @@ def benefits(client, monkeypatch, tmp_path):
 
 # [新增] 同一隔离数据库可用于同时验证心愿与权益。
 def configure_benefit_database(engine, monkeypatch, media_root):
+    # 隔离数据库会复用账号 ID，领取计数也应按用例隔离。
+    monkeypatch.setattr(benefit_grants, "_claim_attempts", {})
     settings = get_settings()
     monkeypatch.setattr(settings, "benefit_enabled", True)
     monkeypatch.setattr(settings, "benefit_bootstrap_admin_user_ids", {1})
@@ -149,7 +151,7 @@ def configure(
     service = send(
         client, "POST", f"{OPS}/benefit-services", platform, {"code": "offline_chat"}, 201
     )
-    service_base = f"{OPS}/benefit-services/{service['id']}/versions"
+    service_base = f"{OPS}/benefit-services/{service['service_id']}/versions"
     version_body = {
         "name": "陪聊",
         "summary": "线下陪伴",
@@ -164,10 +166,10 @@ def configure(
     if youth:
         version_body.update(offline_duration_minutes=45, appointment_handler="youth_partner")
     version = send(client, "POST", service_base, platform, version_body, 201)
-    version_path = f"{service_base}/{version['id']}"
+    version_path = f"{service_base}/{version['service_version_id']}"
     send(client, "POST", f"{version_path}/publish", platform)
     send(client, "PUT", version_path, platform, version_body, 409)
-    version_ids = [version["id"]]
+    version_ids = [version["service_version_id"]]
     if different_description:
         alternative = send(
             client,
@@ -181,8 +183,8 @@ def configure(
             },
             201,
         )
-        send(client, "POST", f"{service_base}/{alternative['id']}/publish", platform)
-        version_ids.append(alternative["id"])
+        send(client, "POST", f"{service_base}/{alternative['service_version_id']}/publish", platform)
+        version_ids.append(alternative["service_version_id"])
     package = send(
         client,
         "POST",
@@ -198,7 +200,7 @@ def configure(
         },
         201,
     )
-    send(client, "POST", f"{OPS}/benefit-packages/{package['id']}/publish", platform)
+    send(client, "POST", f"{OPS}/benefit-packages/{package['package_id']}/publish", platform)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     draft = send(
         client,
@@ -206,8 +208,8 @@ def configure(
         f"{OPS}/benefit-purchases",
         platform,
         {
-            "enterprise_id": org["id"],
-            "package_id": package["id"],
+            "enterprise_id": org["enterprise_id"],
+            "package_id": package["package_id"],
             "purchase_reference": "SALE-01",
             "purchase_contract_ref": doc(root, "平台与企业的采购合同"),
             "purchased_units": units,
@@ -222,11 +224,11 @@ def configure(
     send(
         client,
         "POST",
-        f"{OPS}/benefit-purchases/{draft['id']}/activate",
+        f"{OPS}/benefit-purchases/{draft['purchase_batch_id']}/activate",
         platform,
         {"paid_at": now.isoformat()},
     )
-    return client, platform, customer, provider, org["id"], draft["id"], version["id"], now
+    return client, platform, customer, provider, org["enterprise_id"], draft["purchase_batch_id"], version["service_version_id"], now
 
 
 # [新增] 运营目录全量读取保留版本归属、发布状态与子项顺序。
@@ -242,7 +244,7 @@ def test_benefit_catalog_lists_sort_before_paging_and_allow_full_results(benefit
 
     zebra = send(client, "POST", services_path, platform, {"code": "zebra"}, 201)
     apple = send(client, "POST", services_path, platform, {"code": "apple"}, 201)
-    versions_path = f"{services_path}/{zebra['id']}/versions"
+    versions_path = f"{services_path}/{zebra['service_id']}/versions"
     assert send(client, "GET", f"{versions_path}?paginate=false", platform) == empty
     body = {
         "name": "陪聊",
@@ -256,8 +258,8 @@ def test_benefit_catalog_lists_sort_before_paging_and_allow_full_results(benefit
     v2 = send(client, "POST", versions_path, platform, body, 201)
     v3 = send(client, "POST", versions_path, platform, body, 201)
     for item in (v1, v2):
-        send(client, "POST", f"{versions_path}/{item['id']}/publish", platform)
-    apple_versions = f"{services_path}/{apple['id']}/versions"
+        send(client, "POST", f"{versions_path}/{item['service_version_id']}/publish", platform)
+    apple_versions = f"{services_path}/{apple['service_id']}/versions"
     send(client, "POST", apple_versions, platform, body, 201)
 
     packages = [
@@ -270,25 +272,32 @@ def test_benefit_catalog_lists_sort_before_paging_and_allow_full_results(benefit
                 "package_code": code,
                 "title": title,
                 "items": [
-                    {"service_version_id": v1["id"], "quota_per_unit": 2, "sort_order": 9},
-                    {"service_version_id": v2["id"], "quota_per_unit": 1, "sort_order": 1},
+                    {"service_version_id": v1["service_version_id"], "quota_per_unit": 2, "sort_order": 9},
+                    {"service_version_id": v2["service_version_id"], "quota_per_unit": 1, "sort_order": 1},
                 ],
             },
             201,
         )
         for code, title in (("z", "Zebra"), ("a", "apple"), ("a2", "Apple"))
     ]
-    first, second, third = (item["id"] for item in packages)
+    first, second, third = (item["package_id"] for item in packages)
 
-    for path, default_ids, ascending_sort, ascending_ids in (
-        (services_path, [zebra["id"], apple["id"]], "code_asc", [apple["id"], zebra["id"]]),
+    for path, id_field, default_ids, ascending_sort, ascending_ids in (
+        (
+            services_path,
+            "service_id",
+            [zebra["service_id"], apple["service_id"]],
+            "code_asc",
+            [apple["service_id"], zebra["service_id"]],
+        ),
         (
             versions_path,
-            [v3["id"], v2["id"], v1["id"]],
+            "service_version_id",
+            [v3["service_version_id"], v2["service_version_id"], v1["service_version_id"]],
             "version_asc",
-            [v1["id"], v2["id"], v3["id"]],
+            [v1["service_version_id"], v2["service_version_id"], v3["service_version_id"]],
         ),
-        (packages_path, [third, second, first], "title_asc", [third, second, first]),
+        (packages_path, "package_id", [third, second, first], "title_asc", [third, second, first]),
     ):
         default = send(client, "GET", path, platform)
         assert (default["page"], default["page_size"], default["total"]) == (
@@ -296,18 +305,19 @@ def test_benefit_catalog_lists_sort_before_paging_and_allow_full_results(benefit
             20,
             len(default_ids),
         )
-        assert [item["id"] for item in default["items"]] == default_ids
+        assert [item[id_field] for item in default["items"]] == default_ids
+        assert all("id" not in item for item in default["items"])
         sorted_page = send(
             client, "GET", f"{path}?sort={ascending_sort}&page=2&page_size=1", platform
         )
-        assert [item["id"] for item in sorted_page["items"]] == ascending_ids[1:2]
+        assert [item[id_field] for item in sorted_page["items"]] == ascending_ids[1:2]
         full = send(
             client,
             "GET",
             f"{path}?sort={ascending_sort}&paginate=false&page=9&page_size=1",
             platform,
         )
-        assert [item["id"] for item in full["items"]] == ascending_ids
+        assert [item[id_field] for item in full["items"]] == ascending_ids
         assert (full["page"], full["page_size"], full["total"]) == (
             1,
             len(ascending_ids),
@@ -316,21 +326,26 @@ def test_benefit_catalog_lists_sort_before_paging_and_allow_full_results(benefit
         send(client, "GET", f"{path}?paginate=false", customer, expected=403)
         send(client, "GET", f"{path}?sort=unknown", platform, expected=422)
 
-    for path, sort, ordered_ids in (
-        (services_path, "code_desc", [zebra["id"], apple["id"]]),
-        (versions_path, "version_desc", [v3["id"], v2["id"], v1["id"]]),
-        (packages_path, "title_desc", [first, third, second]),
+    for path, id_field, sort, ordered_ids in (
+        (services_path, "service_id", "code_desc", [zebra["service_id"], apple["service_id"]]),
+        (versions_path, "service_version_id", "version_desc", [v3["service_version_id"], v2["service_version_id"], v1["service_version_id"]]),
+        (packages_path, "package_id", "title_desc", [first, third, second]),
     ):
         result = send(client, "GET", f"{path}?sort={sort}&paginate=false", platform)
-        assert [item["id"] for item in result["items"]] == ordered_ids
+        assert [item[id_field] for item in result["items"]] == ordered_ids
         if path == services_path:
-            assert result["items"][0]["latest_version"]["id"] == v2["id"]
+            latest = result["items"][0]["latest_version"]
+            assert latest["service_version_id"] == v2["service_version_id"]
+            assert "id" not in latest
             assert result["items"][1]["latest_version"] is None
         if path == packages_path:
             for package in result["items"]:
+                assert all(
+                    item["package_item_id"] > 0 and "id" not in item for item in package["items"]
+                )
                 assert [item["service_version_id"] for item in package["items"]] == [
-                    v2["id"],
-                    v1["id"],
+                    v2["service_version_id"],
+                    v1["service_version_id"],
                 ]
 
 
@@ -353,7 +368,10 @@ def test_benefit_purchase_issuance_claim_merge_and_scope(benefits):
     path = f"/api/enterprises/{enterprise}/benefit-purchases/{batch}"
     send(client, "GET", f"{OPS}/benefit-packages", customer, expected=403)
     send(client, "GET", path, provider, expected=404)
-    assert send(client, "GET", f"{path}/contract", platform)["content"] == "平台与企业的采购合同"
+    assert send(client, "GET", f"{path}/contract", platform) == {
+        "purchase_batch_id": batch,
+        "content": "平台与企业的采购合同",
+    }
     member = send(
         client,
         "POST",
@@ -367,9 +385,26 @@ def test_benefit_purchase_issuance_claim_merge_and_scope(benefits):
         },
         201,
     )
-    send(client, "GET", path, provider)
+    private_keys = {"paid_at", "paid_amount_minor", "purchase_contract_ref"}
+    admin_detail = send(client, "GET", path, platform)
+    issuer_detail = send(client, "GET", path, provider)
+    assert private_keys <= admin_detail.keys()
+    assert private_keys.isdisjoint(issuer_detail)
+    for detail in (admin_detail, issuer_detail):
+        assert detail["purchase_batch_id"] == batch
+        assert "id" not in detail
+    batches_path = path.rsplit("/", 1)[0]
+    admin_batches = send(client, "GET", batches_path, platform)["items"]
+    issuer_batches = send(client, "GET", batches_path, provider)["items"]
+    assert private_keys <= admin_batches[0].keys()
+    assert [item["purchase_batch_id"] for item in issuer_batches] == [batch]
+    assert private_keys.isdisjoint(issuer_batches[0])
     send(client, "GET", f"{path}/contract", provider, expected=403)
-    send(client, "PUT", f"{path}/contacts", platform, {"member_ids": [member["id"]]})
+    member_id = member["enterprise_member_id"]
+    assert "id" not in member
+    result = send(client, "PUT", f"{path}/contacts", platform, {"member_ids": [member_id]})
+    assert result["items"][0]["enterprise_member_id"] == member_id
+    assert "id" not in result["items"][0]
     # [新增] 批量发放包含 10 位号码时，正确号码也不会占用份额。
     rejected = send(
         client, "POST", f"{path}/issues", platform,
@@ -464,7 +499,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
             "admin_user_id": 1,
         },
         201,
-    )["id"]
+    )["enterprise_id"]
     send(
         client,
         "POST",
@@ -488,7 +523,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
             "items": [{"service_version_id": version, "quota_per_unit": 1}],
         },
         201,
-    )["id"]
+    )["package_id"]
     send(client, "POST", f"{OPS}/benefit-packages/{package}/publish", platform)
     alternate_batch = send(
         client,
@@ -507,7 +542,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
             "service_valid_until": (now + timedelta(days=30)).isoformat(),
         },
         201,
-    )["id"]
+    )["purchase_batch_id"]
     send(
         client,
         "POST",
@@ -550,7 +585,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
 
     assert (
         send(client, "GET", f"{OPS}/enterprises?sort=name_asc&page_size=1", platform)["items"][0][
-            "id"
+            "enterprise_id"
         ]
         == extra
     )
@@ -569,12 +604,12 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
     assert (
         send(client, "GET", f"{OPS}/benefit-purchases?sort=created_at_asc&page_size=1", platform)[
             "items"
-        ][0]["id"]
+        ][0]["purchase_batch_id"]
         == batch
     )
     assert (
         send(client, "GET", f"{team}/benefit-purchases?sort=created_at_desc", provider)["items"][0][
-            "id"
+            "purchase_batch_id"
         ]
         == batch
     )
@@ -599,7 +634,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
     filtered = send(
         client, "GET", f"{USER}/benefit-plans?sort=title_desc&enterprise_id={org}", customer
     )
-    assert [plan["enterprise"]["id"] for plan in filtered["items"]] == [org]
+    assert [plan["enterprise"]["enterprise_id"] for plan in filtered["items"]] == [org]
 
     for path, token, empty_token in (
         (f"{USER}/enterprises", platform, customer),
@@ -607,7 +642,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
     ):
         full = send(client, "GET", f"{path}?sort=name_asc&paginate=false&page=3&page_size=1", token)
         assert (full["page"], full["page_size"], full["total"]) == (1, 2, 2)
-        assert [row["id"] for row in full["items"]] == [extra, org]
+        assert [row["enterprise_id"] for row in full["items"]] == [extra, org]
         assert send(client, "GET", f"{path}?paginate=false", empty_token) == {
             "items": [],
             "page": 1,
@@ -634,7 +669,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
             "service_valid_until": (now + timedelta(days=30)).isoformat(),
         },
         201,
-    )["id"]
+    )["purchase_batch_id"]
     send(
         client, "POST", f"{OPS}/benefit-purchases/{second_batch}/activate", platform,
         {"paid_at": now.isoformat()},
@@ -652,7 +687,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
     legacy = send(client, "GET", path, customer)
     assert legacy["total"] == 3
     assert send(client, "GET", f"{path}?group_by=plan", customer) == legacy
-    expected = [plan for plan in legacy["items"] if plan["enterprise"]["id"] == org]
+    expected = [plan for plan in legacy["items"] if plan["enterprise"]["enterprise_id"] == org]
     grouped = send(client, "GET", f"{path}?group_by=enterprise&page_size=1", customer)
     assert (grouped["total"], grouped["page"], grouped["page_size"]) == (2, 1, 1)
     [first] = grouped["items"]
@@ -664,7 +699,7 @@ def test_benefit_business_lists_sort_and_apply_full_mode_by_endpoint(benefits):
         ],
     }
     second = send(client, "GET", f"{path}?group_by=enterprise&page_size=1&page=2", customer)
-    assert second["items"][0]["enterprise"]["id"] == extra
+    assert second["items"][0]["enterprise"]["enterprise_id"] == extra
     filtered = send(
         client, "GET", f"{path}?group_by=enterprise&enterprise_id={org}&sort=title_asc", customer
     )
@@ -699,9 +734,9 @@ def test_benefit_booking_reschedule_complete_and_failed_reservation(benefits, mo
     request = {"address": "测试地址", "contact_phone": "13800000002"}
     first = send(client, "POST", create, customer, request, 201, first_key)
     assert first["status"] == "requested" and first["remaining_count"] == 1
-    assert send(client, "POST", create, customer, request, key=first_key)["id"] == first["id"]
+    assert send(client, "POST", create, customer, request, key=first_key)["order_id"] == first["order_id"]
     second = send(client, "POST", create, customer, {}, 201, uuid4())
-    prefix = f"{FULFILL}/{first['id']}"
+    prefix = f"{FULFILL}/{first['order_id']}"
     send(client, "GET", prefix, provider, expected=404)
     booked = now + timedelta(hours=1)
     end = booked + timedelta(minutes=30)
@@ -719,15 +754,15 @@ def test_benefit_booking_reschedule_complete_and_failed_reservation(benefits, mo
     user_orders = f"{USER}/benefit-service-orders"
     for path, token in ((user_orders, customer), (FULFILL, platform)):
         page = send(client, "GET", f"{path}?sort=scheduled_start_at_desc&page_size=1", token)
-        assert page["total"] == 2 and page["items"][0]["id"] == first["id"]
+        assert page["total"] == 2 and page["items"][0]["order_id"] == first["order_id"]
         send(client, "GET", f"{path}?paginate=false", token, expected=422)
     assigned = send(client, "GET", f"{FULFILL}?sort=created_at_asc&status=reserved", provider)
-    assert [order["id"] for order in assigned["items"]] == [first["id"]]
+    assert [order["order_id"] for order in assigned["items"]] == [first["order_id"]]
     assert (
         send(client, "POST", f"{prefix}/actions", platform, assignment, key=key)["event"]
         == reserved["event"]
     )
-    send(client, "POST", f"{FULFILL}/{second['id']}/actions", platform, assignment, 409, uuid4())
+    send(client, "POST", f"{FULFILL}/{second['order_id']}/actions", platform, assignment, 409, uuid4())
     assert send(client, "GET", prefix, provider)["contact"]["address"] == "测试地址"
     moved = {
         **assignment,
@@ -760,7 +795,7 @@ def test_benefit_booking_reschedule_complete_and_failed_reservation(benefits, mo
     with contextmanager(app.dependency_overrides[get_db])() as db:
         row = db.get(BenefitBalance, balance)
         assert row.reserved_count == 0 and row.used_count == 1
-        order = db.get(BenefitServiceOrder, first["id"])
+        order = db.get(BenefitServiceOrder, first["order_id"])
         assert b"13800000002" not in order.private_data_ciphertext
 
 
@@ -814,8 +849,8 @@ def test_benefit_cancel_releases_and_expiry_clears_pending_credentials(benefits,
         "scheduled_start_at": (now + timedelta(hours=1)).isoformat(),
         "scheduled_end_at": (now + timedelta(hours=2)).isoformat(),
     }
-    send(client, "POST", f"{FULFILL}/{first['id']}/actions", platform, appointment, key=uuid4())
-    cancel = f"{USER}/benefit-service-orders/{first['id']}/cancel"
+    send(client, "POST", f"{FULFILL}/{first['order_id']}/actions", platform, appointment, key=uuid4())
+    cancel = f"{USER}/benefit-service-orders/{first['order_id']}/cancel"
     assert (
         send(
             client,
@@ -844,7 +879,7 @@ def test_benefit_cancel_releases_and_expiry_clears_pending_credentials(benefits,
         assert benefit_worker.expire_benefit_records(db) == (0, 0)
         pending_grant = db.get(BenefitGrant, items[1]["grant_id"])
         assert pending_grant.status == "expired" and pending_grant.delivery_ciphertext is None
-        assert db.get(BenefitServiceOrder, queued["id"]).terminal_reason == "benefit_expired"
+        assert db.get(BenefitServiceOrder, queued["order_id"]).terminal_reason == "benefit_expired"
         restored = db.get(BenefitBalance, balance)
         assert (restored.reserved_count, restored.used_count) == (0, 0)
 
@@ -891,7 +926,7 @@ def test_distinct_service_versions_stay_separate_and_provider_cannot_overlap(ben
             201,
             uuid4(),
         )
-        order_ids.append(order["id"])
+        order_ids.append(order["order_id"])
     appointment = {
         "action": "confirm_booking",
         "expected_version": 1,

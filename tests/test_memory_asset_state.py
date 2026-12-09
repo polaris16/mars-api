@@ -137,7 +137,7 @@ def test_audio_fragment_response_exposes_only_source_asset(sessions):
     assert page.status_code == 200, page.text
     (item,) = page.json()["items"]
     assert item["source_type"] == "audio"
-    assert item["source_asset"]["id"] == 25
+    assert item["source_asset"]["asset_id"] == 25
     assert item["source_asset"]["download_url"] == "http://storage.localtest.me/audio"
     assert "audio" not in item
     assert issued_urls == [asset.object_key]
@@ -216,7 +216,7 @@ def test_topic_recommendation_sort_and_full_mode(sessions):
     with TestClient(app) as client:
         default = client.get(path).json()
         assert (default["page"], default["page_size"], default["total"]) == (1, 6, 21)
-        assert [row["id"] for row in default["items"][:4]] == [1, 2, 3, 4]
+        assert [row["topic_id"] for row in default["items"][:4]] == [1, 2, 3, 4]
         for row in default["items"]:
             assert "icon_key" not in row and "icon_url_expires_at" not in row
             assert row["media_url"] is None and row["media_url_expires_at"] is None
@@ -227,14 +227,14 @@ def test_topic_recommendation_sort_and_full_mode(sessions):
             path, params={"sort": "title_asc", "paginate": "false", "page": 8, "page_size": 1}
         ).json()
         assert (full["page"], full["page_size"], full["total"]) == (1, 21, 21)
-        assert [row["id"] for row in full["items"]] == [2, 1, 4, 3, *range(10, 27)]
+        assert [row["topic_id"] for row in full["items"]] == [2, 1, 4, 3, *range(10, 27)]
         sources = [row["recommendation_source"] for row in full["items"]]
         assert sources == ["interest", "interest", *["general"] * 19]
         second = client.get(path, params={"sort": "title_asc", "page": 2, "page_size": 1}).json()
         assert second["items"] == full["items"][1:2]
         for sort, top_ids in (("title_desc", [1, 2]), ("participant_count_asc", [2, 1])):
             result = client.get(path, params={"sort": sort, "page_size": 2}).json()
-            assert [row["id"] for row in result["items"]] == top_ids
+            assert [row["topic_id"] for row in result["items"]] == top_ids
 
         with sessions.begin() as db:
             for topic in db.scalars(select(Topic)):

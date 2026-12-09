@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 
 class InterestResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="interest_id")
     code: str
     name: str
     sort_order: int

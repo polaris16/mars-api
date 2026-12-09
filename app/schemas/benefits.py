@@ -6,7 +6,13 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
-    AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
 )
 
 from app.core.display_icons import resolve_display_icon
@@ -274,11 +280,15 @@ class BenefitPage(BaseModel, Generic[T]):
 
 
 class EnterpriseSummary(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="enterprise_id")
     code: str
     display_name: str
     icon_url: str | None
     status: str
+
+
+class MyEnterpriseView(EnterpriseSummary):
+    role: EnterpriseRole
 
 
 class BenefitEnterpriseView(EnterpriseSummary):
@@ -288,10 +298,135 @@ class BenefitEnterpriseView(EnterpriseSummary):
 
 
 class BenefitContactView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="enterprise_member_id")
     work_display_name: str | None
     work_title: str | None
     work_phone: str
+
+
+# [新增] 运营和企业权益的响应，显式区分业务主键及关联 ID。
+class EnterpriseMemberView(BenefitContactView):
+    enterprise_id: int
+    user_id: int
+    role: EnterpriseRole
+    status: str
+    work_phone: str | None
+
+
+class BenefitStaffView(BaseModel):
+    id: int = Field(serialization_alias="benefit_staff_id")
+    user_id: int
+    role: StaffRole
+    status: str
+
+
+class BenefitStaffRolesView(BaseModel):
+    user_id: int
+    roles: list[StaffRole]
+
+
+class BenefitServiceVersionView(BaseModel):
+    id: int = Field(serialization_alias="service_version_id")
+    service_id: int
+    version_no: int
+    name: str
+    summary: str | None
+    description_ref: str
+    terms_ref: str
+    delivery_terms: str
+    fulfillment_mode: str
+    online_handler: str | None
+    online_duration_minutes: int | None
+    offline_duration_minutes: int | None
+    appointment_handler: str | None
+    status: str
+    published_at: datetime | None
+
+
+class BenefitServiceView(BaseModel):
+    id: int = Field(serialization_alias="service_id")
+    code: str
+    status: str
+    latest_version: BenefitServiceVersionView | None
+
+
+class BenefitPackageItemView(BaseModel):
+    id: int = Field(serialization_alias="package_item_id")
+    service_version_id: int
+    quota_per_unit: int
+    icon_key: str | None
+    sort_order: int
+
+
+class BenefitPackageView(BaseModel):
+    id: int = Field(serialization_alias="package_id")
+    package_code: str
+    version_no: int
+    title: str
+    description: str | None
+    icon_url: str | None
+    status: str
+    published_at: datetime | None
+    items: list[BenefitPackageItemView]
+
+
+class BenefitPurchaseView(BaseModel):
+    id: int = Field(serialization_alias="purchase_batch_id")
+    enterprise_id: int
+    package_id: int
+    purchase_reference: str
+    purchased_units: int
+    currency: str
+    status: str
+    activated_at: datetime | None
+    closed_at: datetime | None
+    issue_until: datetime
+    claim_until: datetime
+    service_valid_from: datetime
+    service_valid_until: datetime
+    display_timezone: str
+    available_units: int
+    pending_units: int
+    claimed_units: int
+
+
+class BenefitPurchasePrivateView(BenefitPurchaseView):
+    paid_at: datetime | None
+    paid_amount_minor: int
+    purchase_contract_ref: str | None
+
+
+class BenefitPurchaseDetailView(BenefitPurchaseView):
+    contacts: list[BenefitContactView]
+
+
+class BenefitPurchasePrivateDetailView(BenefitPurchasePrivateView):
+    contacts: list[BenefitContactView]
+
+
+class BenefitPurchaseContactsView(BaseModel):
+    items: list[BenefitContactView]
+
+
+class BenefitPurchaseContractView(BaseModel):
+    purchase_batch_id: int
+    content: str
+
+
+class BenefitGrantStatusView(BaseModel):
+    grant_id: int
+    status: GrantStatus
+
+
+class BenefitIssuedGrantView(BenefitGrantStatusView):
+    phone_mask: str
+    claim_expires_at: datetime
+
+
+class BenefitVersionDocumentView(BaseModel):
+    service_version_id: int
+    document_type: Literal["description", "terms"]
+    content: str
 
 
 class BenefitCardView(BaseModel):
@@ -387,7 +522,7 @@ class BenefitIssueView(BaseModel):
 
 
 class BenefitOrderView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="order_id")
     balance_id: int
     status: OrderStatus
     version: int
@@ -414,13 +549,12 @@ class BenefitOrderView(BaseModel):
     reason_text: str | None = None
     available_actions: list[str] | None = None
     rating: dict | None = None
-    order_id: int | None = None
     reserved_count: int | None = None
     used_count: int | None = None
 
 
 class BenefitEventView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="event_id")
     order_version: int
     action: str
     from_status: OrderStatus | None

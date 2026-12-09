@@ -65,10 +65,18 @@ class BenefitOrderService:
 
     @staticmethod
     def view(row, balance, *, private=False):
+        request_data = {
+            key: value for key, value in row.request_data.items() if key != "has_booking_note"
+        }
+        # [新增] 保留已存预约快照，只在返回时明确地点 ID 的含义。
+        location = request_data.get("location")
+        if isinstance(location, dict) and "id" in location:
+            location = dict(location)
+            location["location_id"] = location.pop("id")
+            request_data["location"] = location
         view = {
             **display(row, ORDER_FIELDS),
-            "request_data": {key: value for key, value in row.request_data.items()
-                             if key != "has_booking_note"},
+            "request_data": request_data,
             "remaining_count": balance.granted_count - balance.reserved_count - balance.used_count,
         }
         if private and row.private_data_ciphertext is not None:

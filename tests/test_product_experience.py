@@ -119,10 +119,10 @@ def _catalog(client, admin, *, reference_size=(80, 90)):
         admin,
         {"code": "clothing", "name": "服装"},
         expected=201,
-    )["id"]
+    )["category_id"]
     send(client, "PATCH", f"{OPS}/product-categories/{category}", admin, {"sort_order": 3})
     product = send(client, "POST", f"{OPS}/products", admin, {"code": "red-shirt"}, expected=201)[
-        "id"
+        "product_id"
     ]
     image = _upload(
         client,
@@ -656,12 +656,12 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
     category = send(
         client, "POST", f"{OPS}/product-categories", admin,
         {"code": "oss-test", "name": "OSS"}, expected=201,
-    )["id"]
+    )["category_id"]
     catalog = {}
     for sample in DEMO_PRODUCTS:
         product = send(
             client, "POST", f"{OPS}/products", admin, {"code": sample.code}, expected=201,
-        )["id"]
+        )["product_id"]
         reference = _upload(
             client, admin, f"{OPS}/product-images/upload-authorizations",
             f"{OPS}/product-images", demo_image_path(sample.reference).read_bytes(),

@@ -38,7 +38,7 @@ def _new_fragment(client, owner, session_id=11):
         json={"source_type": "text", "content_text": "我搬家的那一年。"},
     )
     assert reply.status_code == 201, reply.text
-    return f"/api/memory-fragments/{reply.json()['id']}/attachments"
+    return f"/api/memory-fragments/{reply.json()['fragment_id']}/attachments"
 
 
 def _image(content, **options):
@@ -102,8 +102,8 @@ def test_batch_accepts_mixed_media_types(memory_api):
     assert listing.status_code == 200, listing.text
     assert {row["asset"]["media_type"] for row in listing.json()} == {"image", "video", "audio"}
     for row in listing.json():
-        assert row["attachment_id"] == row["id"]
-        assert row["asset"]["asset_id"] == row["asset"]["id"]
+        assert "id" not in row and row["attachment_id"] > 0
+        assert "id" not in row["asset"] and row["asset"]["asset_id"] > 0
 
 
 def test_nine_files_complete_in_two_business_calls_and_replay_at_capacity(memory_api, monkeypatch):
@@ -136,7 +136,7 @@ def test_nine_files_complete_in_two_business_calls_and_replay_at_capacity(memory
         "uploaded"
     )
     active = client.get(attachments, headers=owner).json()
-    assert [row["id"] for row in active] == [result["attachment_id"] for result in linked]
+    assert [row["attachment_id"] for row in active] == [result["attachment_id"] for result in linked]
     assert (
         client.delete(f"{attachments}/{linked[0]['attachment_id']}", headers=owner).status_code
         == 200
@@ -476,7 +476,7 @@ def test_ask_batch_uploads_once_and_links_only_the_selected_copies(memory_api, m
     assert saved["attachment_id"] != original["attachment_id"]
     assert skipped["status"] == "skipped" and skipped["attachment_id"] == original["attachment_id"]
     active = client.get(attachments, headers=owner).json()
-    assert [row["id"] for row in active] == [original["attachment_id"], saved["attachment_id"]]
+    assert [row["attachment_id"] for row in active] == [original["attachment_id"], saved["attachment_id"]]
     assert active[1]["caption"] == "副本说明"
     with contextmanager(app.dependency_overrides[get_db])() as db:
         assert db.scalars(select(MediaAsset.id)).all() == [first["asset_id"]]
@@ -536,7 +536,7 @@ def test_ask_split_batch_reuses_attachment_and_soft_deleted_operation_stays_dele
         client.delete(f"{attachments}/{saved['attachment_id']}", headers=owner).status_code == 200
     )
     remaining = client.get(attachments, headers=owner).json()
-    assert [row["id"] for row in remaining] == [original_link["attachment_id"]]
+    assert [row["attachment_id"] for row in remaining] == [original_link["attachment_id"]]
     assert (
         client.get(f"{ASSETS}/{candidate['asset_id']}", headers=owner).json()["upload_status"]
         == "attached"

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator, computed_field
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from app.schemas.attachment_upload import AttachmentItemFailed, AttachmentUploadItem
 from app.schemas.memory import PG_BIGINT_MAX
@@ -26,7 +26,8 @@ TopicRecommendationSort = Literal[
 class TopicCardResponse(BaseModel):
     """首页话题卡片及进入对话所需的信息。"""
 
-    id: int
+    id: int = Field(serialization_alias="topic_id")
+    session_id: int | None = None
     title: str
     # [删除-旧] icon_key: str
     # [删除-旧] icon_url_expires_at: datetime | None = None
@@ -47,11 +48,6 @@ class TopicCardResponse(BaseModel):
     media_count: int = 0
     family_prompt_id: int | None = None
     interview_question_id: int | None = None
-
-    @computed_field
-    @property
-    def topic_id(self) -> int:
-        return self.id
 
 
 class TopicRecommendationResponse(BaseModel):

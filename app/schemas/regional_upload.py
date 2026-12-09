@@ -4,18 +4,22 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
 from app.schemas.attachment_upload import (
     AttachmentAlreadyBound,
+    AttachmentBound,
     AttachmentCompleteBatch,
     AttachmentCompleteItem,
+    AttachmentDuplicateDecision,
     AttachmentItemFailed,
     AttachmentUploadBatch,
     AttachmentUploadDuplicate,
+    AttachmentUploadItem,
     AttachmentUploadReused,
 )
-from app.schemas.memory import Sha256, UploadCompleteRequest
+from app.schemas.memory import PG_BIGINT_MAX, Sha256, UploadCompleteRequest
+from app.schemas.memory_processing import NarrationInput, TranscriptSegment
 
 Region = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,49}$")]
 
@@ -115,3 +119,89 @@ RegionalAttachmentResult = Annotated[
 
 class RegionalAttachmentUploadResponse(BaseModel):
     items: list[RegionalAttachmentResult]
+
+
+# [新增] 统一会话上传，每项用途独立，沿用既有批量校验。
+class SessionAttachmentUpload(AttachmentUploadItem):
+    purpose: Literal["attachment"]
+
+
+SessionUploadItem = Annotated[
+    RegionalSourceUpload | SessionAttachmentUpload, Field(discriminator="purpose")
+]
+
+
+class SessionMaterialUploadBatch(RegionalAttachmentUploadBatch):
+    items: list[SessionUploadItem] = Field(min_length=1, max_length=9)
+
+
+class SessionAttachmentComplete(RegionalAttachmentCompleteItem):
+    purpose: Literal["attachment"]
+
+
+class SessionSourceComplete(RegionalSourceComplete, NarrationInput):
+    purpose: Literal["recording", "source"]
+    asset_id: int = Field(gt=0, le=PG_BIGINT_MAX)
+    recorded_at: datetime | None = None
+    content_text: str | None = None
+    transcript_raw: str | None = None
+    transcript_segments: list[TranscriptSegment] = Field(default_factory=list, max_length=10_000)
+    is_private: StrictBool = False
+    allow_external_processing: StrictBool = False
+    allow_external_wish_analysis: StrictBool = False
+
+
+SessionCompleteItem = Annotated[
+    SessionSourceComplete | SessionAttachmentComplete, Field(discriminator="purpose")
+]
+
+
+class SessionMaterialCompleteBatch(AttachmentCompleteBatch):
+    items: list[SessionCompleteItem] = Field(min_length=1, max_length=9)
+
+    @model_validator(mode="after")
+    def validate_duplicate_choices(self):
+        # 代表项必须在本批附件子集中，或引用前次已授权的附件。
+        sources = {
+            item.client_file_id for item in self.items if item.purpose != "attachment"
+        }
+        attachments = [item for item in self.items if item.purpose == "attachment"]
+        if any(item.representative_client_file_id in sources for item in attachments):
+            raise ValueError("原始素材不能作为附件重复项的代表")
+        if attachments:
+            RegionalAttachmentCompleteBatch(items=attachments, duplicate_mode=self.duplicate_mode)
+        return self
+
+
+class SessionSourceSaved(BaseModel):
+    client_file_id: UUID
+    status: Literal["saved"]
+    asset_id: int
+    fragment_id: int
+
+
+class SessionMaterialCompleteResponse(BaseModel):
+    items: list[
+        Annotated[
+            SessionSourceSaved | AttachmentBound | AttachmentDuplicateDecision | AttachmentItemFailed,
+            Field(discriminator="status"),
+        ]
+    ]
+
+
+# [新增] 自由录音从路径和登录身份确定用途及会话。
+class OtherRecordingUpload(RegionalSourceUpload):
+    purpose: Literal["recording"] = "recording"
+    media_type: Literal["audio"] = "audio"
+
+
+class OtherRecordingComplete(SessionSourceComplete):
+    purpose: Literal["recording"] = "recording"
+
+
+class OtherRecordingUploadBatch(SessionMaterialUploadBatch):
+    items: list[OtherRecordingUpload] = Field(min_length=1, max_length=9)
+
+
+class OtherRecordingCompleteBatch(SessionMaterialCompleteBatch):
+    items: list[OtherRecordingComplete] = Field(min_length=1, max_length=9)

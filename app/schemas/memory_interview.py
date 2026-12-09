@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StrictBool, field_validator, computed_field
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.schemas.memory import PG_BIGINT_MAX
 
@@ -44,7 +44,7 @@ class FamilyInterviewOptions(InterviewConsent):
 
 
 class InterviewJobView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="job_id")
     job_type: str
     status: str
     phase: str | None = None
@@ -59,7 +59,7 @@ class InterviewJobView(BaseModel):
 class InterviewQuestionView(BaseModel):
     topic_id: int
     media_count: int
-    id: int
+    id: int = Field(serialization_alias="interview_question_id")
     root_session_id: int
     parent_question_id: int | None
     round_no: int
@@ -71,11 +71,6 @@ class InterviewQuestionView(BaseModel):
     summary_job_id: int | None
     created_at: datetime
     answered_at: datetime | None
-
-    @computed_field
-    @property
-    def interview_question_id(self) -> int:
-        return self.id
 
 
 class InterviewReferenceView(BaseModel):

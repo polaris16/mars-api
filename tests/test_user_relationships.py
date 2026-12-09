@@ -58,7 +58,7 @@ def test_expired_relationship_is_listed_as_expired_and_can_be_reinvited(
         url, headers=alice, json={**payload, "valid_until": expiry.isoformat()}
     )
     assert invitation.status_code == 201, invitation.text
-    action_url = f"{url}/{invitation.json()['id']}"
+    action_url = f"{url}/{invitation.json()['relationship_id']}"
     if accept_before_expiry:
         assert client.post(f"{action_url}/accept", headers=bob).status_code == 200
 
@@ -88,13 +88,13 @@ def test_invitation_expiry_is_independent_from_confirmed_relationship(client, mo
     assert invite["valid_until"] is None
     assert invite["invitation_expires_at"].startswith("2026-11-26")
     Clock.current += timedelta(days=7)
-    assert client.post(f"{RELATIONSHIPS}/{invite['id']}/accept", headers=bob).status_code == 409
+    assert client.post(f"{RELATIONSHIPS}/{invite['relationship_id']}/accept", headers=bob).status_code == 409
     assert client.get(RELATIONSHIPS, headers=alice).json()["items"][0]["status"] == "expired"
 
     second = client.post(RELATIONSHIPS, headers=alice, json=payload)
     assert second.status_code == 201
     assert (
-        client.post(f"{RELATIONSHIPS}/{second.json()['id']}/accept", headers=bob).status_code == 200
+        client.post(f"{RELATIONSHIPS}/{second.json()['relationship_id']}/accept", headers=bob).status_code == 200
     )
     Clock.current += timedelta(days=30)
     assert client.get(RELATIONSHIPS, headers=alice).json()["items"][0]["status"] == "active"
@@ -105,11 +105,11 @@ def test_only_initiator_can_withdraw_pending_invitation_and_send_correction(clie
     bob = login(client, "13800000002")
     payload = {"related_user_id": 2, "relationship_type": "family", "relation_code": "sibling_of"}
     invite = client.post(RELATIONSHIPS, headers=alice, json=payload).json()
-    revoke_url = f"{RELATIONSHIPS}/{invite['id']}/revoke"
+    revoke_url = f"{RELATIONSHIPS}/{invite['relationship_id']}/revoke"
     assert client.post(revoke_url, headers=bob).status_code == 403
     revoked = client.post(revoke_url, headers=alice)
     assert revoked.status_code == 200 and revoked.json()[0]["status"] == "revoked"
-    assert client.post(f"{RELATIONSHIPS}/{invite['id']}/accept", headers=bob).status_code == 409
+    assert client.post(f"{RELATIONSHIPS}/{invite['relationship_id']}/accept", headers=bob).status_code == 409
     assert (
         client.post(
             RELATIONSHIPS, headers=alice, json={**payload, "relation_code": "parent_of"}
@@ -259,7 +259,7 @@ def confirm_relationship(client, initiator, invitee, *, user_id, kind, code):
         },
     )
     assert invited.status_code == 201, invited.text
-    relation_id = invited.json()["id"]
+    relation_id = invited.json()["relationship_id"]
     accepted = client.post(f"{RELATIONSHIPS}/{relation_id}/accept", headers=invitee)
     assert accepted.status_code == 200, accepted.text
     return relation_id
@@ -316,7 +316,7 @@ def register_material_contributor(client, owner, relative, role):
     assert authorized.status_code == 201, authorized.text
     registered = client.post(CONTRIBUTORS, headers=owner, json={"user_id": 2})
     assert registered.status_code == 201, registered.text
-    return relation_id, authorized.json()["id"], registered.json()["id"]
+    return relation_id, authorized.json()["member_id"], registered.json()["contributor_id"]
 
 
 @pytest.mark.parametrize("role", ["contributor", "editor"])
@@ -332,7 +332,7 @@ def test_shared_fragment_writes_check_role_consent_and_scope(client, tmp_path, m
     payload = {"source_type": "text", "content_text": "Shared memory"}
     created = client.post(fragments, headers=owner, json=payload)
     assert created.status_code == 201, created.text
-    original = f"{fragments}/{created.json()['id']}"
+    original = f"{fragments}/{created.json()['fragment_id']}"
     assert client.get(fragments, headers=relative).status_code == 404
     assert (
         client.post(MEMBERS, headers=owner, json={"user_id": 3, "role": "viewer"}).status_code
@@ -345,7 +345,7 @@ def test_shared_fragment_writes_check_role_consent_and_scope(client, tmp_path, m
         client, viewer, owner, user_id=1, kind="agent", code="agent_for"
     )
     (old,) = client.get(MEMBERS, headers=owner).json()["items"]
-    assert client.post(f"{MEMBERS}/{old['id']}/revoke", headers=owner).status_code == 200
+    assert client.post(f"{MEMBERS}/{old['member_id']}/revoke", headers=owner).status_code == 200
     delegate = client.post(
         MEMBERS,
         headers=owner,
@@ -360,7 +360,7 @@ def test_shared_fragment_writes_check_role_consent_and_scope(client, tmp_path, m
     assert client.get(fragments, headers=viewer).status_code == 200
     assert client.post(fragments, headers=viewer, json=payload).status_code == 403
     with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
-        db.get(MemorySessionMember, delegate.json()["id"]).valid_until = datetime.now(
+        db.get(MemorySessionMember, delegate.json()["member_id"]).valid_until = datetime.now(
             timezone.utc
         ) - timedelta(minutes=1)
     assert client.get(fragments, headers=viewer).status_code == 404
@@ -378,13 +378,13 @@ def test_shared_fragment_writes_check_role_consent_and_scope(client, tmp_path, m
     own = client.post(fragments, headers=relative, json=payload)
     assert own.status_code == 201, own.text
     assert own.json()["contributor_id"] == contributor_id
-    own_url = f"{fragments}/{own.json()['id']}"
+    own_url = f"{fragments}/{own.json()['fragment_id']}"
     updated = {"transcript_edited": "Reviewed"}
     assert client.patch(own_url, headers=relative, json=updated).status_code == 200
     assert client.patch(original, headers=relative, json=updated).status_code == (
         200 if role == "editor" else 403
     )
-    assert client.get(f"{urls}/12/fragments/{own.json()['id']}", headers=owner).status_code == 404
+    assert client.get(f"{urls}/12/fragments/{own.json()['fragment_id']}", headers=owner).status_code == 404
     assert client.delete(f"{urls}/11", headers=relative).status_code == 404
     assert (
         client.patch(
@@ -414,7 +414,7 @@ def test_attachment_upload_completion_rechecks_session_permission(client, tmp_pa
         },
     )
     assert created.status_code == 201, created.text
-    fragment_id = created.json()["id"]
+    fragment_id = created.json()["fragment_id"]
     relation_id, _, contributor_id = register_material_contributor(
         client, owner, relative, "contributor"
     )
@@ -451,10 +451,10 @@ def test_attachment_upload_completion_rechecks_session_permission(client, tmp_pa
     attachments = f"/api/memory-fragments/{fragment_id}/attachments"
     added = client.post(attachments, headers=relative, json={"items": [{"asset_id": first_id}]})
     assert added.status_code == 201, added.text
-    attachment_id = added.json()[0]["id"]
+    attachment_id = added.json()[0]["attachment_id"]
     assert added.json()[0]["contributor_id"] == contributor_id
     assert client.get(f"/api/media-assets/{first_id}", headers=owner).status_code == 404
-    assert client.get(attachments, headers=owner).json()[0]["asset"]["id"] == first_id
+    assert client.get(attachments, headers=owner).json()[0]["asset"]["asset_id"] == first_id
     assert (
         client.patch(
             f"{attachments}/{attachment_id}", headers=owner, json={"caption": "Reviewed"}
@@ -502,7 +502,7 @@ def test_contributor_cannot_delete_fragment_with_another_providers_attachment(
         fragments, headers=relative, json={"source_type": "text", "content_text": "Shared"}
     )
     assert created.status_code == 201, created.text
-    fragment_id = created.json()["id"]
+    fragment_id = created.json()["fragment_id"]
     now = datetime.now(timezone.utc)
     with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
         db.add(
@@ -527,7 +527,7 @@ def test_contributor_cannot_delete_fragment_with_another_providers_attachment(
     attachments = f"/api/memory-fragments/{fragment_id}/attachments"
     attached = client.post(attachments, headers=owner, json={"items": [{"asset_id": 50}]})
     assert attached.status_code == 201, attached.text
-    attachment_url = f"{attachments}/{attached.json()[0]['id']}"
+    attachment_url = f"{attachments}/{attached.json()[0]['attachment_id']}"
     assert client.delete(attachment_url, headers=relative).status_code == 403
     assert client.delete(f"{fragments}/{fragment_id}", headers=relative).status_code == 403
     assert client.delete(attachment_url, headers=owner).status_code == 200
@@ -564,13 +564,13 @@ def test_relative_contributor_requires_registration_and_personal_consent(client)
     assert created.status_code == 201, created.text
     row = created.json()
     assert row["consent_status"] == "pending" and row["is_eligible"]
-    assert (row["session_member_id"], row["relationship_id"]) == (grant.json()["id"], relation_id)
-    assert grant.json()["member_id"] == grant.json()["id"]
-    assert row["contributor_id"] == row["id"]
+    assert (row["session_member_id"], row["relationship_id"]) == (grant.json()["member_id"], relation_id)
+    assert "id" not in grant.json()
+    assert "id" not in row
     assert client.get(f"{CONTRIBUTORS}/me", headers=bob).json() == row
     assert client.get(CONTRIBUTORS, headers=bob).status_code == 403
 
-    url = f"{CONTRIBUTORS}/{row['id']}/consent"
+    url = f"{CONTRIBUTORS}/{row['contributor_id']}/consent"
     accepted_payload = {"consent_status": "accepted"}
     assert client.patch(url, headers=alice, json=accepted_payload).status_code == 404
     assert client.patch(url, headers=carol, json=accepted_payload).status_code == 404
@@ -586,7 +586,7 @@ def test_relative_contributor_requires_registration_and_personal_consent(client)
 
     assert client.post(f"{RELATIONSHIPS}/{relation_id}/revoke", headers=alice).status_code == 200
     assert not client.get(f"{CONTRIBUTORS}/me", headers=bob).json()["is_eligible"]
-    assert client.post(f"{MEMBERS}/{grant.json()['id']}/revoke", headers=alice).status_code == 200
+    assert client.post(f"{MEMBERS}/{grant.json()['member_id']}/revoke", headers=alice).status_code == 200
     assert client.patch(url, headers=bob, json=accepted_payload).status_code == 409
     withdrawn = client.patch(url, headers=bob, json={"consent_status": "withdrawn"})
     assert withdrawn.status_code == 200, withdrawn.text
@@ -604,7 +604,7 @@ def test_rebinding_contributor_to_new_relationship_requires_fresh_consent(client
     assert client.post(MEMBERS, headers=alice, json=grant).status_code == 201
     created = client.post(CONTRIBUTORS, headers=alice, json={"user_id": 2})
     assert created.status_code == 201, created.text
-    contributor_id = created.json()["id"]
+    contributor_id = created.json()["contributor_id"]
     assert (
         client.patch(
             f"{CONTRIBUTORS}/{contributor_id}/consent",
@@ -627,7 +627,7 @@ def test_rebinding_contributor_to_new_relationship_requires_fresh_consent(client
     rebound = client.post(CONTRIBUTORS, headers=alice, json={"user_id": 2})
     assert rebound.status_code == 200, rebound.text
     row = rebound.json()
-    assert (row["id"], row["relationship_id"], row["consent_status"]) == (
+    assert (row["contributor_id"], row["relationship_id"], row["consent_status"]) == (
         contributor_id,
         second,
         "pending",
@@ -660,7 +660,7 @@ def test_owner_contributor_uses_existing_record_without_exposing_phone(client):
         )
     registered = client.post(CONTRIBUTORS, headers=alice, json={"user_id": 1})
     assert registered.status_code == 200, registered.text
-    assert registered.json()["id"] == 26
+    assert registered.json()["contributor_id"] == 26
     assert registered.json()["display_name"] == "会话主人"
     result = client.get(CONTRIBUTORS, headers=alice).json()
     assert result["total"] == 1 and result["items"] == [registered.json()]
@@ -686,7 +686,7 @@ def test_memory_history_lists_sort_and_reject_full_mode(client):
                     session_id=11,
                     sequence_no=number,
                     source_type="text",
-                    contributor_id=provider.json()["id"],
+                    contributor_id=provider.json()["contributor_id"],
                     content_text=f"fragment {number}",
                     recorded_at=recorded_at,
                 )
@@ -741,18 +741,18 @@ def test_memory_history_lists_sort_and_reject_full_mode(client):
         assert result.json()["total"] == 2
         return result.json()["items"]
 
-    assert [row["id"] for row in get(sessions)] == [11, 12]
-    assert [row["id"] for row in get(sessions, sort="created_at", order="asc")] == [11, 12]
-    assert [row["id"] for row in get(sessions, sort="created_at_desc", order="asc")] == [12, 11]
-    assert [row["id"] for row in get(sessions, order="asc")] == [12, 11]
+    assert [row["session_id"] for row in get(sessions)] == [11, 12]
+    assert [row["session_id"] for row in get(sessions, sort="created_at", order="asc")] == [11, 12]
+    assert [row["session_id"] for row in get(sessions, sort="created_at_desc", order="asc")] == [12, 11]
+    assert [row["session_id"] for row in get(sessions, order="asc")] == [12, 11]
     assert [row["sequence_no"] for row in get(fragments)] == [1, 2]
     assert [row["sequence_no"] for row in get(fragments, sort="sequence_desc")] == [2, 1]
     assert [row["sequence_no"] for row in get(fragments, sort="recorded_at_asc", page_size=1)] == [
         2
     ]
-    assert [row["id"] for row in get(assets, sort="created_at_asc", page_size=1)] == [22]
+    assert [row["asset_id"] for row in get(assets, sort="created_at_asc", page_size=1)] == [22]
     assert signed == ["test-22"]
-    assert [row["id"] for row in get(assets, sort="created_at_desc", page=2, page_size=1)] == [22]
+    assert [row["asset_id"] for row in get(assets, sort="created_at_desc", page=2, page_size=1)] == [22]
 
 
 # [新增] 管理列表全量仍检查会话、成员与提供者权限。
@@ -778,15 +778,16 @@ def test_collaboration_lists_sort_and_return_full_session_scope(client):
         (MEMBERS, "granted_at_asc", [1, 2]),
         (CONTRIBUTORS, "id_desc", [2, 1]),
     ):
+        id_field = "member_id" if path == MEMBERS else "contributor_id"
         default = client.get(path, headers=alice).json()
-        assert [row["id"] for row in default["items"]] == list(reversed(expected_ids))
+        assert [row[id_field] for row in default["items"]] == list(reversed(expected_ids))
         assert client.get(path, headers=bob, params={"paginate": "false"}).status_code == 403
         full = client.get(
             path,
             headers=alice,
             params={"sort": sort, "paginate": "false", "page": 3, "page_size": 1},
         ).json()
-        assert [row["id"] for row in full["items"]] == expected_ids
+        assert [row[id_field] for row in full["items"]] == expected_ids
         assert (full["page"], full["page_size"], full["total"]) == (1, 2, 2)
         sliced = client.get(
             path, headers=alice, params={"sort": sort, "page": 2, "page_size": 1}
@@ -813,7 +814,7 @@ def test_session_member_lifecycle_is_scoped_and_regrant_preserves_member_id(clie
     assert client.post(MEMBERS, headers=alice, json=payload).status_code == 409
     assert (
         client.post(
-            f"/api/recording-sessions/12/members/{member['id']}/revoke", headers=alice
+            f"/api/recording-sessions/12/members/{member['member_id']}/revoke", headers=alice
         ).status_code
         == 404
     )
@@ -821,16 +822,16 @@ def test_session_member_lifecycle_is_scoped_and_regrant_preserves_member_id(clie
     assert page == {"items": [], "page": 2, "page_size": 1, "total": 1}
 
     revoked = client.post(
-        f"{MEMBERS}/{member['id']}/revoke", headers=alice, json={"reason": "access ended"}
+        f"{MEMBERS}/{member['member_id']}/revoke", headers=alice, json={"reason": "access ended"}
     )
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["status"] == "revoked" and not revoked.json()["is_effective"]
     assert revoked.json()["revocation_reason"] == "access ended"
-    repeated = client.post(f"{MEMBERS}/{member['id']}/revoke", headers=alice)
+    repeated = client.post(f"{MEMBERS}/{member['member_id']}/revoke", headers=alice)
     assert repeated.json() == revoked.json()
     restored = client.post(MEMBERS, headers=alice, json=payload)
     assert restored.status_code == 201, restored.text
-    assert restored.json()["id"] == member["id"]
+    assert restored.json()["member_id"] == member["member_id"]
     assert restored.json()["revoked_at"] is None
     assert restored.json()["is_effective"]
 
@@ -852,14 +853,14 @@ def test_expired_membership_is_reported_and_can_be_regranted(client):
     )
     grant = client.post(MEMBERS, headers=alice, json=payload)
     assert grant.status_code == 201, grant.text
-    member_id = grant.json()["id"]
+    member_id = grant.json()["member_id"]
     with contextmanager(app.dependency_overrides[get_db])() as session, session.begin():
         session.get(MemorySessionMember, member_id).valid_until = expired
     (item,) = client.get(MEMBERS, headers=alice).json()["items"]
     assert item["status"] == "expired" and not item["is_effective"]
     renewed = client.post(MEMBERS, headers=alice, json=payload)
     assert renewed.status_code == 201, renewed.text
-    assert renewed.json()["id"] == member_id and renewed.json()["is_effective"]
+    assert renewed.json()["member_id"] == member_id and renewed.json()["is_effective"]
 
 
 @pytest.mark.parametrize("role", ["contributor", "editor"])
@@ -904,7 +905,7 @@ def test_delegate_can_manage_regular_members_within_explicit_authority(client):
     assert reversed_grant.status_code == 422
     delegate = client.post(MEMBERS, headers=alice, json=payload)
     assert delegate.status_code == 201, delegate.text
-    delegate_id = delegate.json()["id"]
+    delegate_id = delegate.json()["member_id"]
     assert client.get(MEMBERS, headers=bob).status_code == 200
     viewer = {"user_id": 3, "role": "viewer"}
     assert client.post(MEMBERS, headers=bob, json={**viewer, "role": "delegate"}).status_code == 403
@@ -947,7 +948,7 @@ def test_relationship_list_paginates_groups_and_preserves_current_user_direction
         assert invitation.status_code == 201, invitation.text
         if kind == "family":
             assert (
-                client.post(f"{url}/{invitation.json()['id']}/accept", headers=bob).status_code
+                client.post(f"{url}/{invitation.json()['relationship_id']}/accept", headers=bob).status_code
                 == 200
             )
 
@@ -981,7 +982,7 @@ def test_incomplete_legacy_family_relation_requires_new_confirmation(client, leg
     url = "/api/users/me/relationships"
     payload = {"related_user_id": 2, "relationship_type": "family", "relation_code": "parent_of"}
     invitation = client.post(url, headers=alice, json=payload).json()
-    invitation_id = invitation["id"]
+    invitation_id = invitation["relationship_id"]
     if legacy_case == "wrong_inverse":
         assert client.post(f"{url}/{invitation_id}/accept", headers=bob).status_code == 200
 
@@ -1003,7 +1004,7 @@ def test_incomplete_legacy_family_relation_requires_new_confirmation(client, leg
         )
     replacement = client.post(url, headers=alice, json=payload)
     assert replacement.status_code == 201, replacement.text
-    assert client.post(f"{url}/{replacement.json()['id']}/accept", headers=bob).status_code == 200
+    assert client.post(f"{url}/{replacement.json()['relationship_id']}/accept", headers=bob).status_code == 200
     assert {item["status"] for item in client.get(url, headers=alice).json()["items"]} == {
         "active",
         "requires_confirmation",
@@ -1027,7 +1028,7 @@ def test_family_invitation_acceptance_creates_reciprocal_rows_and_revoke_updates
         },
     )
     assert created.status_code == 201, created.text
-    invitation_id = created.json()["id"]
+    invitation_id = created.json()["relationship_id"]
     assert created.json()["status"] == "pending"
 
     duplicate = client.post(
@@ -1054,7 +1055,7 @@ def test_family_invitation_acceptance_creates_reciprocal_rows_and_revoke_updates
     assert len(bob_relationships.json()["items"]) == 1
     assert bob_relationships.json()["items"][0]["relation_code"] == "child_of"
 
-    inverse_id = bob_relationships.json()["items"][0]["id"]
+    inverse_id = bob_relationships.json()["items"][0]["relationship_id"]
     revoked = client.post(f"/api/users/me/relationships/{inverse_id}/revoke", headers=bob)
     assert revoked.status_code == 200
     assert len(revoked.json()) == 2
@@ -1080,7 +1081,7 @@ def test_agent_relationship_stays_directional_and_reject_is_recorded(client: Tes
         },
     )
     assert invite.status_code == 201, invite.text
-    rejected = client.post(f"/api/users/me/relationships/{invite.json()['id']}/reject", headers=bob)
+    rejected = client.post(f"/api/users/me/relationships/{invite.json()['relationship_id']}/reject", headers=bob)
     assert rejected.status_code == 200
     assert rejected.json()["status"] == "rejected"
 
@@ -1112,6 +1113,6 @@ def test_relationship_invitation_rejects_mismatched_code_and_unauthorized_accept
     )
     assert invite.status_code == 201
     unauthorized = client.post(
-        f"/api/users/me/relationships/{invite.json()['id']}/accept", headers=alice
+        f"/api/users/me/relationships/{invite.json()['relationship_id']}/accept", headers=alice
     )
     assert unauthorized.status_code == 404

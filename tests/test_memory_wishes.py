@@ -67,7 +67,7 @@ def _add_audio(client, factory, suffix, *, private=False, session_id=11):
         assert pipeline.run(db, "organization")
         assert WishWorker().run(db)
     status = _request(client, "GET",
-                      f"/api/recording-sessions/{session_id}/fragments/{fragment['id']}/processing", OWNER)
+                      f"/api/recording-sessions/{session_id}/fragments/{fragment['fragment_id']}/processing", OWNER)
     assert status["wish_analysis"]["outcome"] == "extracted"
     return fragment
 
@@ -82,14 +82,14 @@ def test_wish_merge_feedback_and_private_source_projection(extraction_api, monke
     _add_audio(client, factory, b"shared")
     (mine,) = _request(client, "GET", OWN, OWNER)["items"]
     assert (mine["strength"], mine["expression_count"]) == (4, 2)
-    wish_id = mine["id"]
+    wish_id = mine["wish_id"]
     proof = _request(client, "GET", f"{OWN}/{wish_id}/evidence", OWNER)["items"]
     assert len(proof) == 3 and sum(row["is_private"] for row in proof) == 1
     assert all("我想看看" in row["source_quote"] for row in proof)
     _request(client, "GET", f"{OWN}/{wish_id}/evidence", VIEWER, expected=404)
     (visible,) = _request(client, "GET", RECEIVED, VIEWER)["items"]
-    assert (visible["id"], visible["strength"], visible["expression_count"]) == (wish_id, 2, 1)
-    foreign_status = _request(client, "GET", f"{SESSION}/fragments/{ordinary['id']}/processing", VIEWER)
+    assert (visible["wish_id"], visible["strength"], visible["expression_count"]) == (wish_id, 2, 1)
+    foreign_status = _request(client, "GET", f"{SESSION}/fragments/{ordinary['fragment_id']}/processing", VIEWER)
     assert "wish_analysis" not in foreign_status
     path, key = f"{RECEIVED}/{wish_id}/feedback", uuid4()
     assert _request(client, "POST", path, VIEWER, {"status": "invalid"}, key=key)["status"] == "invalid"
@@ -100,7 +100,7 @@ def test_wish_merge_feedback_and_private_source_projection(extraction_api, monke
     _add_audio(client, factory, b"new")
     (review,) = _request(client, "GET", RECEIVED + "?status=invalid", VIEWER)["items"]
     assert review["review_outdated"] is True and review["strength"] == 4
-    _request(client, "DELETE", f"{SESSION}/fragments/{hidden['id']}", OWNER)
+    _request(client, "DELETE", f"{SESSION}/fragments/{hidden['fragment_id']}", OWNER)
     assert _request(client, "GET", OWN, OWNER)["items"][0]["strength"] == 4
     _request(client, "PUT", f"{SETTINGS}/2", OWNER, {"enabled": False})
     _request(client, "GET", f"{RECEIVED}/{wish_id}", VIEWER, expected=404)
@@ -112,7 +112,7 @@ def test_wishes_from_family_prompt_only_use_the_shared_snapshot(extraction_api, 
     confirm_relationship(client, OWNER, VIEWER, user_id=2, kind="contact", code="contact_of")
     _request(client, "PUT", f"{SETTINGS}/2", OWNER, {"enabled": True})
     permission = _request(client, "POST", PERMISSIONS, OWNER, {"sender_user_id": 2}, expected=201)
-    prompt, _ = send_prompt(client, VIEWER, permission["id"], "同一个村子")
+    prompt, _ = send_prompt(client, VIEWER, permission["permission_id"], "同一个村子")
     path = f"{BASE}/{prompt}"
     story = _request(client, "POST", path + "/start-recording", OWNER, expected=201)
     _add_audio(client, factory, b"first", session_id=story["session_id"])
@@ -132,7 +132,7 @@ def test_fulfillment_photo_publication_and_card_revocation(extraction_api, monke
     _contact_viewer(client, OUTSIDER, 3)
     monkeypatch.setattr(wish_service, "MILESTONES", (1,))
     _add_audio(client, factory, b"last")
-    wish_id = _request(client, "GET", OWN, OWNER)["items"][0]["id"]
+    wish_id = _request(client, "GET", OWN, OWNER)["items"][0]["wish_id"]
     path = f"{RECEIVED}/{wish_id}/fulfill"
     result = _request(client, "POST", path, VIEWER, key=uuid4(), expected=201)
     card_id = result["achievement_id"]
@@ -161,7 +161,7 @@ def test_fulfillment_photo_publication_and_card_revocation(extraction_api, monke
     assert client.get(published["photos"][0]["download_url"]).content == photos[1]
     _request(client, "POST", publication, VIEWER, {"asset_ids": list(reversed(ids))})
     first = _request(client, "POST", to_parent, VIEWER, message, expected=201)
-    assert _request(client, "POST", to_parent, VIEWER, message)["id"] == first["id"]
+    assert _request(client, "POST", to_parent, VIEWER, message)["message_id"] == first["message_id"]
     upstream = first["wish_achievement_card"]["share_id"]
     assert len(_request(client, "GET", f"{SHARES}/{upstream}", OWNER)["photos"]) == 2
     _request(client, "GET", f"{SHARES}/{upstream}", OUTSIDER, expected=404)
@@ -188,7 +188,7 @@ def test_wish_fulfillment_is_independent_of_benefit_orders(extraction_api, monke
     _contact_viewer(client, VIEWER, 2)
     _add_audio(client, factory, b"family-care")
     (wish,) = _request(client, "GET", OWN, OWNER)["items"]
-    wish_path = f"{RECEIVED}/{wish['id']}"
+    wish_path = f"{RECEIVED}/{wish['wish_id']}"
     assert _request(client, "GET", wish_path, VIEWER)["status"] == "pending"
 
     with factory() as db:
@@ -209,8 +209,8 @@ def test_wish_fulfillment_is_independent_of_benefit_orders(extraction_api, monke
         client, "POST", f"{ME}/benefit-balances/{balance}/service-orders",
         customer, {"memory_session_id": 11}, expected=201, key=uuid4(),
     )
-    order_path = f"{ME}/benefit-service-orders/{order['id']}"
-    actions = f"{FULFILL}/{order['id']}/actions"
+    order_path = f"{ME}/benefit-service-orders/{order['order_id']}"
+    actions = f"{FULFILL}/{order['order_id']}/actions"
     start = now + timedelta(hours=1)
     reserved = _request(
         client, "POST", actions, platform, {
@@ -219,7 +219,7 @@ def test_wish_fulfillment_is_independent_of_benefit_orders(extraction_api, monke
             "scheduled_end_at": (start + timedelta(minutes=30)).isoformat(),
         }, key=uuid4(),
     )
-    _request(client, "GET", f"{FULFILL}/{order['id']}", provider)
+    _request(client, "GET", f"{FULFILL}/{order['order_id']}", provider)
     _request(client, "GET", wish_path, provider, expected=404)
     monkeypatch.setattr(benefit_orders, "now_utc", lambda: start + timedelta(minutes=1))
     started = _request(
@@ -255,7 +255,7 @@ def test_wish_fulfillment_is_independent_of_benefit_orders(extraction_api, monke
     with factory() as db:
         events = db.scalars(
             select(BenefitOrderEvent.action)
-            .where(BenefitOrderEvent.service_order_id == order["id"])
+            .where(BenefitOrderEvent.service_order_id == order["order_id"])
             .order_by(BenefitOrderEvent.order_version)
         ).all()
     assert events == ["create", "confirm_booking", "start", "complete"]

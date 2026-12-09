@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, computed_field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 # [新增] App 当前仅支持中国大陆手机号登录，后端按同一规则校验。
 MAINLAND_MOBILE_DIGITS = r"1[3-9][0-9]{9}"
@@ -20,14 +20,9 @@ class LoginUserResponse(BaseModel):
     # 允许从 SQLAlchemy ORM 用户对象读取响应字段。
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: int = Field(serialization_alias="user_id")
     display_name: str | None
     avatar_url: str | None
-
-    @computed_field
-    @property
-    def user_id(self) -> int:
-        return self.id
 
 
 class LoginRequest(BaseModel):

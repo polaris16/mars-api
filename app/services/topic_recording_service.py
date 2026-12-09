@@ -51,6 +51,17 @@ def require_recording_write(db: Session, actor: int, topic_id: int) -> None:
         raise memory_interview_service.problem("interview_question_closed")
 
 
+def require_session_recording_write(db: Session, actor: int, memory: MemorySession) -> None:
+    """复用话题入口的状态限制，并确认专用话题确实关联当前会话。"""
+    if memory.topic_id is None:
+        return
+    _, prompt_id, follow_up, linked_session_id = _recording_topic(db, actor, memory.topic_id)
+    if (prompt_id is not None or follow_up is not None) and linked_session_id != memory.id:
+        raise HTTPException(404, "录音会话不存在")
+    if follow_up is not None and follow_up.status not in memory_interview_service.OPEN:
+        raise memory_interview_service.problem("interview_question_closed")
+
+
 def start_recording(db: Session, actor: int, topic_id: int) -> tuple[int, bool]:
     """按话题创建或恢复会话，返回会话 ID 与是否新建。"""
     with db.begin():

@@ -70,7 +70,7 @@ class WishAchievementCardPreview(BaseModel):
 
 
 class ChatMessageView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="message_id")
     sequence_no: int
     type: Literal["text", "partner_card", "wish_achievement_card"]
     sender_user_id: int
@@ -88,7 +88,7 @@ class MessagePage(BaseModel):
 
 
 class ConversationPeer(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="user_id")
     display_name: str | None = None
     avatar_url: str | None = None
 

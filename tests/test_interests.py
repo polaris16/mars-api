@@ -108,7 +108,7 @@ def test_list_available_interests_returns_enabled_and_ordered(client: TestClient
     response = client.get("/api/interests")
 
     assert response.status_code == 200
-    assert [item["id"] for item in response.json()] == [2, 1]
+    assert [item["interest_id"] for item in response.json()] == [2, 1]
     assert [item["name"] for item in response.json()] == ["音乐", "阅读"]
 
 

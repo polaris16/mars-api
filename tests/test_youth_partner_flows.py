@@ -111,7 +111,7 @@ def prepare(benefits, *, mixed=False):
             "requested_area_codes": ["A1"],
         },
     )
-    partner_id = application["id"]
+    partner_id = application["partner_id"]
     send(client, "POST", f"{PROFILE}/submit", partner, expected=409)
     first = upload(client, partner, IDENTITY, "red", side="portrait")
     second = upload(client, partner, IDENTITY, "green", side="emblem")
@@ -193,8 +193,8 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
     )
     base = f"{USER}/benefit-balances/{balance}"
     places = send(client, "GET", f"{base}/service-locations", customer)
-    assert places[0]["id"] == location["id"]
-    path = f"{base}/youth-partners?location_id={location['id']}"
+    assert places[0]["location_id"] == location["location_id"]
+    path = f"{base}/youth-partners?location_id={location['location_id']}"
     candidates = send(client, "GET", path, customer)["items"]
     assert len(candidates) == 1 and candidates[0]["partner_id"] == partner_id
     assert client.get(candidates[0]["photo"]["image_url"]).status_code == 200
@@ -208,11 +208,11 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
         assert len(identity_photos) == 2
         assert all(asset.storage_target_code is None for asset in identity_photos)
     assert candidates[0]["rating_count"] == 0 and candidates[0]["availability_label"] == "tomorrow"
-    slots_url = f"{base}/youth-partners/{partner_id}/slots?location_id={location['id']}"
+    slots_url = f"{base}/youth-partners/{partner_id}/slots?location_id={location['location_id']}"
     slot = send(client, "GET", slots_url, customer)["slots"][0]
     request = {
         "partner_id": partner_id,
-        "location_id": location["id"],
+        "location_id": location["location_id"],
         "starts_at": slot["starts_at"],
     }
     booking_note = "想和您一起翻翻旧相册。"
@@ -223,11 +223,14 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
     key = uuid4()
     created = send(client, "POST", endpoint, customer, request, 201, key)
     assert created["booking_status"] == "pending_confirmation"
+    assert "id" not in created
+    assert created["location"]["location_id"] == location["location_id"]
+    assert "id" not in created["location"]
     assert created["booking"] == booking_note
     assert "booking" not in created["location"] and "has_booking_note" not in created["request_data"]
-    order_id = created["id"]
+    order_id = created["order_id"]
     assert (
-        send(client, "POST", endpoint, customer, {**request, "booking": booking_note}, key=key)["id"]
+        send(client, "POST", endpoint, customer, {**request, "booking": booking_note}, key=key)["order_id"]
         == order_id
     )
     send(client, "POST", endpoint, customer, {**request, "booking": "换一个话题"}, 409, key)
@@ -327,14 +330,14 @@ def test_youth_partner_rejection_and_expiry_release_quota(benefits, monkeypatch)
     base = f"{USER}/benefit-balances/{balance}/youth-partner-bookings"
     request = {
         "partner_id": partner_id,
-        "location_id": location["id"],
+        "location_id": location["location_id"],
         "starts_at": (start + timedelta(minutes=15)).isoformat(),
     }
     key = uuid4()
     order = send(client, "POST", base, customer, request, 201, key)
     assert order["booking"] is None
-    assert send(client, "POST", base, customer, {**request, "booking": " "}, key=key)["id"] == order["id"]
-    action = f"{FULFILL}/{order['id']}/youth-partner-actions"
+    assert send(client, "POST", base, customer, {**request, "booking": " "}, key=key)["order_id"] == order["order_id"]
+    action = f"{FULFILL}/{order['order_id']}/youth-partner-actions"
     rejected = send(
         client,
         "POST",
@@ -344,7 +347,7 @@ def test_youth_partner_rejection_and_expiry_release_quota(benefits, monkeypatch)
         key=uuid4(),
     )
     assert rejected["booking_status"] == "rejected" and rejected["reserved_count"] == 0
-    detail = send(client, "GET", f"{USER}/benefit-service-orders/{order['id']}", customer)
+    detail = send(client, "GET", f"{USER}/benefit-service-orders/{order['order_id']}", customer)
     assert detail["reason_text"] == "临时有事"
     second = send(client, "POST", base, customer, request, 201, uuid4())
     expired_at = datetime.fromisoformat(second["confirm_by"].replace("Z", "+00:00")).replace(
@@ -355,7 +358,7 @@ def test_youth_partner_rejection_and_expiry_release_quota(benefits, monkeypatch)
         assert youth_partner_bookings.expire_bookings(db) == 1
         assert youth_partner_bookings.expire_bookings(db) == 0
         assert db.get(BenefitBalance, balance).reserved_count == 0
-    detail = send(client, "GET", f"{USER}/benefit-service-orders/{second['id']}", customer)
+    detail = send(client, "GET", f"{USER}/benefit-service-orders/{second['order_id']}", customer)
     assert detail["booking_status"] == "confirmation_expired"
 
 
@@ -376,10 +379,10 @@ def test_public_details_and_private_marks_follow_availability(benefits):
     assert payload["message_to_users"] == "很高兴见到您"
     assert not payload["is_marked"] and not payload["can_book"] and not payload["can_consult"]
     assert "identity_upload_status" not in payload and "photo_asset_id" not in payload
-    slot_details = f"{details}?balance_id={balance}&location_id={location['id']}"
+    slot_details = f"{details}?balance_id={balance}&location_id={location['location_id']}"
     assert send(client, "GET", slot_details, customer)["can_book"]
     send(client, "GET", slot_details, partner, expected=404)
-    send(client, "GET", f"{details}?location_id={location['id']}", customer, expected=422)
+    send(client, "GET", f"{details}?location_id={location['location_id']}", customer, expected=422)
     assert client.put(mark, headers=customer).status_code == 204
     page = send(client, "GET", marks, customer)
     assert page["total"] == 1 and page["items"][0]["partner_id"] == partner_id
@@ -405,7 +408,7 @@ def test_youth_partner_shared_schedule_and_unattended_booking(benefits, monkeypa
     base = f"{USER}/benefit-balances/{balance}/youth-partner-bookings"
     request = {
         "partner_id": partner_id,
-        "location_id": location["id"],
+        "location_id": location["location_id"],
         "starts_at": (start + timedelta(minutes=15)).isoformat(),
     }
     order = send(client, "POST", base, customer, request, 201, uuid4())
@@ -428,8 +431,8 @@ def test_youth_partner_shared_schedule_and_unattended_booking(benefits, monkeypa
         "scheduled_end_at": (start + timedelta(minutes=15)).isoformat(),
     }
     # 普通派单与实际服务不重叠，但与预约前的通勤重叠。
-    send(client, "POST", f"{FULFILL}/{regular['id']}/actions", admin, generic_action, 409, uuid4())
-    cancel_path = f"{USER}/benefit-service-orders/{order['id']}/cancel"
+    send(client, "POST", f"{FULFILL}/{regular['order_id']}/actions", admin, generic_action, 409, uuid4())
+    cancel_path = f"{USER}/benefit-service-orders/{order['order_id']}/cancel"
     cancelled = send(
         client,
         "POST",
@@ -439,17 +442,17 @@ def test_youth_partner_shared_schedule_and_unattended_booking(benefits, monkeypa
         key=uuid4(),
     )
     assert cancelled["booking_status"] == "cancelled" and cancelled["reserved_count"] == 0
-    send(client, "POST", f"{FULFILL}/{regular['id']}/actions", admin, generic_action, key=uuid4())
+    send(client, "POST", f"{FULFILL}/{regular['order_id']}/actions", admin, generic_action, key=uuid4())
     send(client, "POST", base, customer, request, 409, uuid4())
     request["starts_at"] = (start + timedelta(minutes=30)).isoformat()
     booked = send(client, "POST", base, customer, request, 201, uuid4())
-    action = f"{FULFILL}/{booked['id']}/youth-partner-actions"
+    action = f"{FULFILL}/{booked['order_id']}/youth-partner-actions"
     send(client, "POST", action, partner, {"action": "confirm"}, key=uuid4())
     end = start.astimezone(timezone.utc) + timedelta(minutes=75)
     monkeypatch.setattr(youth_partner_bookings, "now_utc", lambda: end)
     with contextmanager(app.dependency_overrides[get_db])() as db:
         assert youth_partner_bookings.expire_bookings(db) == 1
-    detail = send(client, "GET", f"{USER}/benefit-service-orders/{booked['id']}", customer)
+    detail = send(client, "GET", f"{USER}/benefit-service-orders/{booked['order_id']}", customer)
     assert (detail["booking_status"], detail["reserved_count"], detail["used_count"]) == (
         "no_show",
         0,

@@ -29,7 +29,7 @@ def upload_recording(client, session_id, *, audio):
         json={"client_file_id": body["client_file_id"], "duration_ms": 1500},
     )
     assert response.status_code == 200, response.text
-    return response.json()["id"]
+    return response.json()["asset_id"]
 
 
 def save_recording(client, session_id, asset_id, **values):
@@ -81,7 +81,7 @@ def test_shared_story_reads_only_visible_recordings_and_derived_data(extraction_
             assert pipeline.extraction.run(db)
 
     shared = client.get(SESSION, headers=VIEWER).json()
-    assert [row["id"] for row in shared["fragments"]] == [public["id"]]
+    assert [row["fragment_id"] for row in shared["fragments"]] == [public["fragment_id"]]
     assert (shared["fragment_count"], shared["duration_ms"], shared["transcript_excerpt"]) == (
         1, 1500, public_text,
     )
@@ -89,23 +89,23 @@ def test_shared_story_reads_only_visible_recordings_and_derived_data(extraction_
         datetime.fromisoformat(public["recorded_at"])
     )
     stories = client.get("/api/recording-sessions", headers=VIEWER).json()["items"]
-    assert [row["id"] for row in stories] == [11]
+    assert [row["session_id"] for row in stories] == [11]
     for field in ("fragment_count", "duration_ms", "transcript_excerpt", "last_recorded_at"):
         assert stories[0][field] == shared[field]
     assert client.get(FRAGMENTS, headers=VIEWER).json()["total"] == 1
     assert client.get(FRAGMENTS, headers=OWNER).json()["total"] == 2
 
-    private_path = f"{FRAGMENTS}/{private['id']}"
+    private_path = f"{FRAGMENTS}/{private['fragment_id']}"
     processing = client.get(f"{private_path}/processing", headers=OWNER).json()
     (element,) = processing["extraction"]["elements"]
     (job,) = client.get(f"{private_path}/extraction-jobs", headers=OWNER).json()["items"]
     for path in (
         private_path, f"{private_path}/processing", f"{private_path}/draft-versions",
-        f"{SESSION}/extraction-jobs/{job['id']}", f"{ELEMENTS}/{element['id']}/provenance",
+        f"{SESSION}/extraction-jobs/{job['job_id']}", f"{ELEMENTS}/{element['element_id']}/provenance",
         f"/api/media-assets/{private_asset}",
     ):
         assert client.get(path, headers=VIEWER).status_code == 404, path
-    assert private_text in client.get(f"{ELEMENTS}/{element['id']}/provenance", headers=OWNER).text
+    assert private_text in client.get(f"{ELEMENTS}/{element['element_id']}/provenance", headers=OWNER).text
     source = client.get(private_path, headers=OWNER).json()["source_asset"]
     assert client.get(source["download_url"]).content == private_audio
     assert client.get(ELEMENTS, headers=VIEWER).json()["total"] == 1
@@ -114,7 +114,7 @@ def test_shared_story_reads_only_visible_recordings_and_derived_data(extraction_
     visible_names = [item["display_name"] for item in client.get(entities, headers=VIEWER).json()["items"]]
     assert visible_names == ["上海"]
     owner_items = client.get(entities, headers=OWNER).json()["items"]
-    private_entity = next(item["id"] for item in owner_items if item["display_name"] == "王师傅")
+    private_entity = next(item["entity_id"] for item in owner_items if item["display_name"] == "王师傅")
     assert client.get(f"{entities}/{private_entity}", headers=VIEWER).status_code == 404
     graph = "/api/memory-graph/timeline?session_id=11"
     assert client.get(graph, headers=VIEWER).json()["total"] == 1
@@ -130,10 +130,10 @@ def test_privacy_is_bound_to_idempotent_save_and_separate_from_shared_objects(ex
     body = {"source_type": "audio", "source_asset_id": asset, "is_private": True}
     saved = client.post(FRAGMENTS, headers=key, json=body)
     assert saved.status_code == 201, saved.text
-    assert client.post(FRAGMENTS, headers=key, json=body).json()["id"] == saved.json()["id"]
+    assert client.post(FRAGMENTS, headers=key, json=body).json()["fragment_id"] == saved.json()["fragment_id"]
     shared_body = {**body, "is_private": False}
     assert client.post(FRAGMENTS, headers=key, json=shared_body).status_code == 409
-    assert client.delete(f"{FRAGMENTS}/{saved.json()['id']}", headers=OWNER).status_code == 200
+    assert client.delete(f"{FRAGMENTS}/{saved.json()['fragment_id']}", headers=OWNER).status_code == 200
     blocked = client.post(FRAGMENTS, headers=OWNER, json=shared_body)
     assert blocked.status_code == 409
     assert blocked.json()["detail"]["code"] == "recording_privacy_asset_conflict"
@@ -157,7 +157,7 @@ def test_family_completion_keeps_private_recordings_out_of_share(
     confirm_relationship(client, OWNER, VIEWER, user_id=2, kind="contact", code="contact_of")
     permission = client.post(PERMISSIONS, headers=OWNER, json={"sender_user_id": 2})
     assert permission.status_code == 201, permission.text
-    prompt, _ = send_prompt(client, VIEWER, permission.json()["id"], "一次家人点题")
+    prompt, _ = send_prompt(client, VIEWER, permission.json()["permission_id"], "一次家人点题")
     path = f"{BASE}/{prompt}"
     session_id = client.post(f"{path}/start-recording", headers=OWNER).json()["session_id"]
     audio = b"RIFF\x00\x00\x00\x00WAVE"
@@ -166,7 +166,7 @@ def test_family_completion_keeps_private_recordings_out_of_share(
     expected = []
     if include_shared:
         asset = upload_recording(client, session_id, audio=audio + b"B")
-        expected.append(save_recording(client, session_id, asset)["id"])
+        expected.append(save_recording(client, session_id, asset)["fragment_id"])
     if story_secret:
         result = client.patch(f"/api/recording-sessions/{session_id}", headers=OWNER,
                               json={"visibility": "secret"})
@@ -176,6 +176,6 @@ def test_family_completion_keeps_private_recordings_out_of_share(
     assert done.json()["recording_status"] == "completed"
     assert client.get(f"{path}/story", headers=VIEWER).status_code == 200
     items = client.get(f"{path}/story", headers=VIEWER).json()["fragments"]
-    assert [row["id"] for row in items] == expected
-    assert client.get(f"/api/recording-sessions/{session_id}/fragments/{private['id']}",
+    assert [row["fragment_id"] for row in items] == expected
+    assert client.get(f"/api/recording-sessions/{session_id}/fragments/{private['fragment_id']}",
                       headers=OWNER).json()["is_private"] is True

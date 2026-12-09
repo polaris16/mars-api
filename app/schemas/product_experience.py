@@ -135,7 +135,7 @@ class ProductDemoView(BaseModel):
 
 
 class CategoryView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="category_id")
     code: str
     name: str
     sort_order: int
@@ -179,7 +179,7 @@ class ProductVersionView(ProductCard):
 
 
 class ProductAdminView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="product_id")
     code: str
     sort_order: int
     is_enabled: bool

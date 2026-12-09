@@ -147,6 +147,7 @@ class TopicService:
             page, page_size, total = 1, len(rows), len(rows)
 
         items = [self.card(topic, recommendation_source) for topic, recommendation_source in rows]
+        self.set_session_ids(session, user.id, items)
         return TopicRecommendationResponse(
             items=items,
             page=page,
@@ -171,6 +172,35 @@ class TopicService:
             source_kind=topic.source_kind, media_count=len(topic.media_asset_ids or []),
             family_prompt_id=prompt_id, interview_question_id=question_id,
         )
+
+    @staticmethod
+    def set_session_ids(db, actor, cards):
+        """只读取本人已有会话，并优先使用点题或追问实际关联的会话。"""
+        if not cards:
+            return
+        rows = db.execute(
+            select(MemorySession.topic_id, func.min(MemorySession.id))
+            .join(Topic, Topic.id == MemorySession.topic_id)
+            .outerjoin(FamilyPrompt, FamilyPrompt.topic_id == Topic.id)
+            .outerjoin(MemoryInterviewQuestion, MemoryInterviewQuestion.topic_id == Topic.id)
+            .where(
+                MemorySession.owner_user_id == actor,
+                MemorySession.is_del.is_(False),
+                MemorySession.topic_id.in_([card.id for card in cards]),
+                or_(
+                    system_topics(actor),
+                    and_(Topic.source_kind == "family_prompt",
+                         FamilyPrompt.recipient_user_id == actor,
+                         FamilyPrompt.memory_session_id == MemorySession.id),
+                    and_(Topic.source_kind == "ai_follow_up",
+                         MemoryInterviewQuestion.answer_session_id == MemorySession.id),
+                ),
+            )
+            .group_by(MemorySession.topic_id)
+        )
+        session_by_topic = {topic_id: session_id for topic_id, session_id in rows}
+        for card in cards:
+            card.session_id = session_by_topic.get(card.id)
 
     @staticmethod
     def visible_query(actor, *, catalog=False):
@@ -301,6 +331,7 @@ class TopicService:
                 topic, None, prompt_id, question_id, cover=cover,
                 preview=self._image_preview(asset, storage),
             ))
+        self.set_session_ids(db, actor, cards)
         return TopicRecommendationResponse(items=cards, page=page, page_size=size, total=total)
 
     def detail(self, db, actor, topic_id, storage):
@@ -328,10 +359,12 @@ class TopicService:
                 "url": view.download_url, "url_expires_at": view.url_expires_at,
                 "duration_ms": asset.duration_ms, "width_px": asset.width_px, "height_px": asset.height_px,
             })
+        card = self.card(
+            topic, None, prompt_id, question_id, cover=cover,
+            preview=self._image_preview(cover_asset, storage),
+        )
+        self.set_session_ids(db, actor, [card])
         return {
-            **self.card(
-                topic, None, prompt_id, question_id, cover=cover,
-                preview=self._image_preview(cover_asset, storage),
-            ).model_dump(),
+            **card.model_dump(),
             "media_version": topic.media_version, "media": media,
         }

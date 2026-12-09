@@ -103,12 +103,13 @@ def order_view(ctx, row, balance, booking=None, *, fulfill=False, detail=False, 
     )
     if not fulfill and status == "completed" and rating is None:
         actions.append("rating")
+    order = orders.view(row, balance)
     view = {
-        **orders.view(row, balance),
+        **order,
         "booking_status": status,
-        "order_id": row.id,
+        # [删除-旧] "order_id": row.id,
         **display(booking, "confirm_by confirmed_at checked_in_at service_duration_seconds"),
-        "location": dict(row.request_data["location"]),
+        "location": dict(order["request_data"]["location"]),
         "reason_text": row.request_data.get("reason_text"),
         "available_actions": actions,
         "rating": display(rating, "score comment created_at") if rating else None,

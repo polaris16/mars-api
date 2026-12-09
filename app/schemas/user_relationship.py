@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator, computed_field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.list_sort import NameSort
 
@@ -37,7 +37,7 @@ class RelationshipCreateRequest(BaseModel):
 class RelationshipRecordResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: int = Field(serialization_alias="relationship_id")
     relationship_pair_id: UUID
     subject_user_id: int
     related_user_id: int
@@ -51,11 +51,6 @@ class RelationshipRecordResponse(BaseModel):
     valid_from: datetime | None
     valid_until: datetime | None
     revoked_at: datetime | None
-
-    @computed_field
-    @property
-    def relationship_id(self) -> int:
-        return self.id
 
 
 class RelationshipListResponse(BaseModel):
@@ -106,14 +101,9 @@ class ContactRequest(BaseModel):
 class ContactProfile(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: int = Field(serialization_alias="user_id")
     display_name: str | None
     avatar_url: str | None
-
-    @computed_field
-    @property
-    def user_id(self) -> int:
-        return self.id
 
 
 class ContactRecordResponse(RelationshipRecordResponse):

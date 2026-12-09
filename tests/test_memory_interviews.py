@@ -23,7 +23,7 @@ def generate(client, source_ids):
     response = client.post(f"{SESSION}/interview-jobs", headers=OWNER,
                            json={"fragment_ids": source_ids})
     assert response.status_code == 202, response.text
-    return response.json()["id"]
+    return response.json()["job_id"]
 
 
 def job_view(client, job_id):
@@ -54,8 +54,8 @@ def add_answer(client, session_id, body):
                              json={"source_type": "text", "content_text": body})
         assert result.status_code == 201, result.text
         if _ == 0:
-            fragment = result.json()["id"]
-        assert result.json()["id"] == fragment
+            fragment = result.json()["fragment_id"]
+        assert result.json()["fragment_id"] == fragment
     return fragment
 
 
@@ -73,7 +73,7 @@ def enable(client, monkeypatch):
 def test_wait_resume_multisegment_and_followup(extraction_api, monkeypatch):
     client, factory = extraction_api
     enable(client, monkeypatch)
-    source = save_text(client, "小时候，我和母亲住在河边。")["id"]
+    source = save_text(client, "小时候，我和母亲住在河边。")["fragment_id"]
     first_job = generate(client, [source])
     assert generate(client, [source]) == first_job
     process(factory, job_type=GENERATE)
@@ -94,12 +94,12 @@ def test_wait_resume_multisegment_and_followup(extraction_api, monkeypatch):
 
     # 中断后依靠服务端问题和会话恢复，重复打开不会创建新会话。
     listed = client.get(f"{QUESTIONS}?status=in_progress", headers=OWNER).json()
-    assert listed["items"][0]["id"] == first["question_id"]
+    assert listed["items"][0]["interview_question_id"] == first["question_id"]
     reopened = client.post(f"{url}/start-answer", headers=OWNER)
     assert reopened.status_code == 200 and reopened.json()["answer_session_id"] == session_id
     saved = client.get(f"/api/recording-sessions/{session_id}/fragments?sort=sequence_asc",
                        headers=OWNER).json()
-    assert [row["id"] for row in saved["items"]] == [segment1]
+    assert [row["fragment_id"] for row in saved["items"]] == [segment1]
     segment2 = add_answer(client, session_id, "秋天会闻到桂花香。")
     assert client.post(f"{url}/complete-answer", headers=OWNER,
                        json={"fragment_ids": [source]}).status_code == 404
@@ -141,25 +141,25 @@ def test_wait_resume_multisegment_and_followup(extraction_api, monkeypatch):
     updated = client.get(url, headers=OWNER).json()
     assert updated["summary_status"] == "ready"
     assert "桂花香" in updated["answer_summary"]
-    assert job_view(client, restored.json()["id"])["next_job_id"] is None
+    assert job_view(client, restored.json()["job_id"])["next_job_id"] is None
 
 
 def test_timeout_retry_no_question_and_deleted_source(extraction_api, monkeypatch):
     client, factory = extraction_api
     settings = enable(client, monkeypatch)
-    source = save_text(client)["id"]
+    source = save_text(client)["fragment_id"]
     job_id = generate(client, [source])
     move_job_due(factory, job_id, expired=True)
     process(factory, job_type=GENERATE)
     assert job_view(client, job_id)["error_code"] == "interview_draft_not_ready"
     retry_response = client.post(f"{JOBS}/{job_id}/retry", headers=OWNER, json={})
     assert retry_response.status_code == 202, retry_response.text
-    assert client.post(f"{JOBS}/{job_id}/retry", headers=OWNER).json()["id"] == retry_response.json()["id"]
+    assert client.post(f"{JOBS}/{job_id}/retry", headers=OWNER).json()["job_id"] == retry_response.json()["job_id"]
     monkeypatch.setattr(settings, "ai_text_mock_scenario", "empty")
     process(factory, organize=1, job_type=GENERATE)
-    assert job_view(client, retry_response.json()["id"])["outcome"] == "no_question"
+    assert job_view(client, retry_response.json()["job_id"])["outcome"] == "no_question"
     monkeypatch.setattr(settings, "ai_text_mock_scenario", "success")
-    newer = save_text(client, "我第一次见到火车是在武汉。")["id"]
+    newer = save_text(client, "我第一次见到火车是在武汉。")["fragment_id"]
     pending_job = generate(client, [newer])
     process(factory, organize=1, job_type=GENERATE)
     question_id = job_view(client, pending_job)["question_id"]
@@ -178,13 +178,13 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     confirm_relationship(client, OWNER, VIEWER, user_id=2, kind="contact", code="contact_of")
     permission = client.post(PERMISSIONS, headers=OWNER, json={"sender_user_id": 2})
     assert permission.status_code == 201, permission.text
-    prompt, _ = send_prompt(client, VIEWER, permission.json()["id"], "小时候的家")
+    prompt, _ = send_prompt(client, VIEWER, permission.json()["permission_id"], "小时候的家")
     family_url = f"{BASE}/{prompt}"
     session_id = client.post(f"{family_url}/start-recording", headers=OWNER).json()["session_id"]
     catalog_url = "/api/topics/recommended?mode=catalog"
     family_card, = client.get(catalog_url + "&source=family_prompt", headers=OWNER).json()["items"]
     assert family_card["family_prompt_id"] == prompt
-    assert client.get(f"/api/recording-sessions/{session_id}", headers=OWNER).json()["topic_id"] == family_card["id"]
+    assert client.get(f"/api/recording-sessions/{session_id}", headers=OWNER).json()["topic_id"] == family_card["topic_id"]
     _store_mock_audio(factory)
     saved = client.post(f"/api/recording-sessions/{session_id}/fragments", headers=OWNER,
                         json={"source_type": "audio", "source_asset_id": 25})
@@ -201,7 +201,7 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     follow_up, = client.get(catalog_url + "&source=ai_follow_up", headers=OWNER).json()["items"]
     assert follow_up["interview_question_id"] == question_id
     question = client.get(url, headers=OWNER).json()
-    assert question["interview_question_id"] == question["id"] == question_id
+    assert question["interview_question_id"] == question_id and "id" not in question
     with factory.begin() as db:
         db.add(Topic(code="catalog-schema-test", title="故乡", summary="", prompt="说说您的故乡",
                      icon_key="mic", category="test"))
@@ -210,9 +210,9 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     for item in [follow_up, *system]:
         assert item["media_url"] is None and item["media_url_expires_at"] is None
         assert "icon_key" not in item and "icon_url_expires_at" not in item
-    assert client.get(f"/api/topics/{follow_up['id']}", headers=VIEWER).status_code == 404
-    assert client.get(f"/api/topics/{follow_up['id']}", headers=OWNER).json()["media"] == []
-    start = f"/api/topics/{follow_up['id']}/start-recording"
+    assert client.get(f"/api/topics/{follow_up['topic_id']}", headers=VIEWER).status_code == 404
+    assert client.get(f"/api/topics/{follow_up['topic_id']}", headers=OWNER).json()["media"] == []
+    start = f"/api/topics/{follow_up['topic_id']}/start-recording"
     assert client.post(start, headers=VIEWER).status_code == 404
     started = client.post(start, headers=OWNER)
     assert started.status_code == 201, started.text
@@ -224,7 +224,7 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     assert client.get(f"/api/recording-sessions/{answer}/fragments", headers=VIEWER).status_code == 404
     assert client.get(QUESTIONS, headers=VIEWER).json()["total"] == 0
     shared = client.get(f"{family_url}/story", headers=VIEWER).json()
-    assert [item["id"] for item in shared["fragments"]] == [saved.json()["id"]]
+    assert [item["fragment_id"] for item in shared["fragments"]] == [saved.json()["fragment_id"]]
 
 
 def test_open_system_topic_reuses_session_and_blocks_conflicting_rebind(extraction_api):
@@ -246,9 +246,9 @@ def test_open_system_topic_reuses_session_and_blocks_conflicting_rebind(extracti
     assert other.status_code == 201 and other.json()["session_id"] != session_id
     sessions = "/api/recording-sessions"
     legacy = client.post(sessions, headers=OWNER, json={"topic_id": topic_id, "visibility": "public"})
-    assert legacy.status_code == 201 and legacy.json()["id"] == session_id
+    assert legacy.status_code == 201 and legacy.json()["session_id"] == session_id
     assert legacy.json()["visibility"] == "private"
-    free = client.post(sessions, headers=OWNER, json={}).json()["id"]
+    free = client.post(sessions, headers=OWNER, json={}).json()["session_id"]
     conflict = client.patch(f"{sessions}/{free}", headers=OWNER, json={"topic_id": topic_id})
     assert conflict.status_code == 409, conflict.text
     assert client.get(f"{sessions}/{free}", headers=OWNER).json()["topic_id"] is None
@@ -267,7 +267,7 @@ def _family_story(client, monkeypatch):
     confirm_relationship(client, OWNER, VIEWER, user_id=2, kind="contact", code="contact_of")
     permission = client.post(PERMISSIONS, headers=OWNER, json={"sender_user_id": 2})
     assert permission.status_code == 201, permission.text
-    prompt, _ = send_prompt(client, VIEWER, permission.json()["id"], "小时候的家")
+    prompt, _ = send_prompt(client, VIEWER, permission.json()["permission_id"], "小时候的家")
     url = f"{BASE}/{prompt}"
     response = client.post(f"{url}/start-recording", headers=OWNER)
     assert response.status_code == 201, response.text
@@ -277,7 +277,7 @@ def _family_story(client, monkeypatch):
 def _record_family_audio(client, session_id, number, *, private=False):
     audio = b"RIFF\x00\x00\x00\x00WAVE" + bytes([number])
     asset = upload_recording(client, session_id, audio=audio)
-    return save_recording(client, session_id, asset, is_private=private)["id"]
+    return save_recording(client, session_id, asset, is_private=private)["fragment_id"]
 
 
 def test_long_family_interview_preserves_share_and_bounds_model_input(extraction_api, monkeypatch):
@@ -292,10 +292,10 @@ def test_long_family_interview_preserves_share_and_bounds_model_input(extraction
     assert body["interview"]["status"] == "queued"
     job_id = body["interview_job_id"]
     resumed = client.get(f"{url}/interview", headers=OWNER)
-    assert resumed.json()["job"]["id"] == job_id
+    assert resumed.json()["job"]["job_id"] == job_id
     assert resumed.headers["cache-control"] == "no-store"
     assert client.get(f"{url}/interview", headers=VIEWER).status_code == 404
-    assert [row["id"] for row in client.get(f"{url}/story", headers=VIEWER).json()["fragments"]] == shared
+    assert [row["fragment_id"] for row in client.get(f"{url}/story", headers=VIEWER).json()["fragments"]] == shared
 
     with factory() as db:
         pipeline = MemoryPipelineService()
@@ -320,7 +320,7 @@ def test_long_family_interview_preserves_share_and_bounds_model_input(extraction
     assert set(observed) <= set(shared)
     status = client.get(f"{url}/interview", headers=OWNER).json()
     assert status["status"] == "question_ready"
-    assert status["job"]["id"] == job_id
+    assert status["job"]["job_id"] == job_id
     detail = client.get(f"{QUESTIONS}/{status['job']['question_id']}", headers=OWNER).json()
     assert detail["references"][0]["fragment_id"] == observed[0]
     assert detail["references"][0]["draft_ranges"][0]["text_ranges"]
@@ -347,7 +347,7 @@ def test_family_interview_shows_failure_and_recovers_from_original_share(extract
     failed_id = completed["interview_job_id"]
     state = client.get(f"{url}/interview", headers=OWNER).json()
     assert state["status"] == "failed" and state["can_retry"]
-    assert state["job"]["id"] == failed_id and state["job"]["attempt_count"] == 0
+    assert state["job"]["job_id"] == failed_id and state["job"]["attempt_count"] == 0
 
     response = client.delete(f"/api/recording-sessions/{session_id}/fragments/{removed}", headers=OWNER)
     assert response.status_code == 200, response.text
@@ -356,15 +356,15 @@ def test_family_interview_shows_failure_and_recovers_from_original_share(extract
     headers = {**OWNER, "Idempotency-Key": str(uuid4())}
     response = client.post(f"{JOBS}/{failed_id}/retry", headers=headers)
     assert response.status_code == 202, response.text
-    new_id = response.json()["id"]
+    new_id = response.json()["job_id"]
     assert new_id != failed_id
-    assert client.post(f"{JOBS}/{failed_id}/retry", headers=headers).json()["id"] == new_id
+    assert client.post(f"{JOBS}/{failed_id}/retry", headers=headers).json()["job_id"] == new_id
     queued = client.get(f"{url}/interview", headers=OWNER).json()
-    assert queued["status"] == "queued" and queued["job"]["id"] == new_id
+    assert queued["status"] == "queued" and queued["job"]["job_id"] == new_id
     with monkeypatch.context() as force_disabled:
         force_disabled.setattr(settings, "ai_interview_enabled", False)
         disabled = client.get(f"{url}/interview", headers=OWNER).json()
-        assert disabled["status"] == "disabled" and disabled["job"]["id"] == new_id
+        assert disabled["status"] == "disabled" and disabled["job"]["job_id"] == new_id
     with factory() as db:
         sources = db.get(AIProcessingJob, new_id).input_payload["fragment_ids"]
         assert sources == [retained] and later not in sources
@@ -373,14 +373,14 @@ def test_family_interview_shows_failure_and_recovers_from_original_share(extract
     status = client.get(f"{url}/interview", headers=OWNER).json()
     assert status["status"] == "no_question" and not status["can_retry"]
     assert status["job"]["outcome"] == "no_question"
-    assert [row["id"] for row in client.get(f"{url}/story", headers=VIEWER).json()["fragments"]] == [retained]
+    assert [row["fragment_id"] for row in client.get(f"{url}/story", headers=VIEWER).json()["fragments"]] == [retained]
 
 
 def test_answer_retained_when_summary_fails_and_retry_does_not_duplicate(extraction_api, monkeypatch):
     client, factory = extraction_api
     settings = enable(client, monkeypatch)
     monkeypatch.setattr(settings, "ai_text_max_attempts", 1)
-    source = save_text(client)["id"]
+    source = save_text(client)["fragment_id"]
     initial_job = generate(client, [source])
     process(factory, organize=1, job_type=GENERATE)
     url = f"{QUESTIONS}/{job_view(client, initial_job)['question_id']}"
@@ -402,4 +402,4 @@ def test_answer_retained_when_summary_fails_and_retry_does_not_duplicate(extract
     monkeypatch.setattr(settings, "ai_text_mock_scenario", "success")
     process(factory, job_type=SUMMARIZE)
     assert client.get(url, headers=OWNER).json()["summary_status"] == "ready"
-    assert job_view(client, response.json()["id"])["next_job_id"] is None
+    assert job_view(client, response.json()["job_id"])["next_job_id"] is None

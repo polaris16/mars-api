@@ -4,7 +4,6 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import (
-    computed_field,
     AliasChoices,
     BaseModel,
     ConfigDict,
@@ -79,7 +78,7 @@ class SessionPatch(BaseModel):
 class SessionSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: int = Field(serialization_alias="session_id")
     topic_id: int | None
     topic_title: str | None = None
     title: str
@@ -94,11 +93,6 @@ class SessionSummary(BaseModel):
     attachment_count: int = 0
     duration_ms: int = 0
     transcript_excerpt: str | None = None
-
-    @computed_field
-    @property
-    def session_id(self) -> int:
-        return self.id
 
 
 class SessionPage(PageResponse):
@@ -157,7 +151,7 @@ class UploadCompleteRequest(BaseModel):
 
 
 class MediaAssetResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="asset_id")
     purpose: str
     media_type: str
     filename: str | None
@@ -169,11 +163,6 @@ class MediaAssetResponse(BaseModel):
     created_at: datetime
     download_url: str | None = None
     url_expires_at: datetime | None = None
-
-    @computed_field
-    @property
-    def asset_id(self) -> int:
-        return self.id
 
 
 class MediaAssetPage(PageResponse):
@@ -274,7 +263,7 @@ class AttachmentPatch(BaseModel):
 
 
 class AttachmentResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="attachment_id")
     session_id: int
     fragment_id: int | None
     contributor_id: int
@@ -283,14 +272,9 @@ class AttachmentResponse(BaseModel):
     sort_order: int
     created_at: datetime
 
-    @computed_field
-    @property
-    def attachment_id(self) -> int:
-        return self.id
-
 
 class FragmentResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="fragment_id")
     session_id: int
     sequence_no: int
     contributor_id: int
@@ -302,11 +286,6 @@ class FragmentResponse(BaseModel):
     transcript_edited: str | None
     recorded_at: datetime
     attachments: list[AttachmentResponse] = Field(default_factory=list)
-
-    @computed_field
-    @property
-    def fragment_id(self) -> int:
-        return self.id
 
 
 class FragmentCreatedResponse(FragmentResponse):

@@ -26,8 +26,8 @@ def send_prompt(client, sender, permission_id, title):
     draft = {"permission_id": permission_id, "client_prompt_id": str(uuid4()), "title": title}
     reply = client.post(BASE, headers=sender, json=draft)
     assert reply.status_code == 201, reply.text
-    prompt = reply.json()["id"]
-    assert client.post(BASE, headers=sender, json=draft).json()["id"] == prompt
+    prompt = reply.json()["family_prompt_id"]
+    assert client.post(BASE, headers=sender, json=draft).json()["family_prompt_id"] == prompt
     assert (
         client.post(BASE, headers=sender, json={**draft, "title": "另一个标题"}).status_code == 409
     )
@@ -67,7 +67,7 @@ def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
     )
     grant = client.post(PERMISSIONS, headers=recipient, json=body)
     assert grant.status_code == 201, grant.text
-    permission_id = grant.json()["id"]
+    permission_id = grant.json()["permission_id"]
     assert client.post(PERMISSIONS, headers=recipient, json=body).status_code == 200
     assert client.get(f"{PERMISSIONS}?direction=received", headers=sender).json()["total"] == 1
 
@@ -85,7 +85,7 @@ def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
         "/api/topics/recommended?mode=catalog&source=family_prompt", headers=recipient
     ).json()
     (card,) = catalog["items"]
-    assert (card["id"], card["source_kind"], card["family_prompt_id"]) == (
+    assert (card["topic_id"], card["source_kind"], card["family_prompt_id"]) == (
         topic_id, "family_prompt", prompt,
     )
     wrong_route = client.post(MEMORY, headers=recipient, json={"topic_id": topic_id})
@@ -129,7 +129,7 @@ def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
         headers=recipient,
         json={
             "source_type": "audio",
-            "source_asset_id": confirmed.json()["id"],
+            "source_asset_id": confirmed.json()["asset_id"],
         },
     )
     assert reply.status_code == 201, reply.text
@@ -140,7 +140,7 @@ def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
     assert client.post(start_by_topic, headers=recipient).status_code == 404
     assert client.get(f"{MEMORY}/{session_id}", headers=recipient).json()["fragment_count"] == 1
     confirm_relationship(client, recipient, sender, user_id=2, kind="contact", code="contact_of")
-    renewed = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["id"]
+    renewed = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["permission_id"]
     assert renewed != permission_id
     assert client.get(BASE, headers=recipient).json()["total"] == 0
     second, _ = send_prompt(client, sender, renewed, "另一个故事")
@@ -157,7 +157,7 @@ def test_topic_recording_reads_and_saves_without_starting_from_app(extraction_ap
     relation = confirm_relationship(
         client, recipient, sender, user_id=2, kind="contact", code="contact_of",
     )
-    permission = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["id"]
+    permission = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["permission_id"]
     prompt, _ = send_prompt(client, sender, permission, "小时候的事")
     path = f"{BASE}/{prompt}"
     topic_id = client.get(path, headers=recipient).json()["topic_id"]
@@ -165,6 +165,7 @@ def test_topic_recording_reads_and_saves_without_starting_from_app(extraction_ap
     upload = f"{V2}/topics/{topic_id}/recording-uploads"
 
     assert client.get(listing, headers=sender).status_code == 404
+    assert client.get(f"/api/topics/{topic_id}", headers=recipient).json()["session_id"] is None
     assert client.get(listing, headers=recipient).json()["items"] == []
     assert client.get(path, headers=recipient).json().get("session_id") is None
     wav = b"RIFF\x00\x00\x00\x00WAVE"
@@ -190,12 +191,15 @@ def test_topic_recording_reads_and_saves_without_starting_from_app(extraction_ap
     result = client.post(complete, headers=recipient, json=receipt)
     assert result.status_code == 200, result.text
     fragment = result.json()
-    assert fragment["fragment_id"] == fragment["id"]
+    assert "id" not in fragment and fragment["fragment_id"] > 0
     assert fragment["source_asset"]["asset_id"] == grant.json()["asset_id"]
     summary = client.get(f"{MEMORY}/{fragment['session_id']}", headers=recipient).json()
-    assert summary["session_id"] == summary["id"] == fragment["session_id"]
+    assert summary["session_id"] == fragment["session_id"] and "id" not in summary
+    topic_detail = client.get(f"/api/topics/{topic_id}", headers=recipient).json()
+    assert topic_detail["session_id"] == fragment["session_id"]
+    assert client.get(f"/api/topics/{topic_id}", headers=sender).json()["session_id"] is None
     retry = client.post(complete, headers=recipient, json=receipt)
-    assert retry.status_code == 200 and retry.json()["id"] == result.json()["id"]
+    assert retry.status_code == 200 and retry.json()["fragment_id"] == result.json()["fragment_id"]
     assert client.post(complete, headers=recipient,
                        json={**receipt, "is_private": False}).status_code == 409
     assert client.get(path, headers=recipient).json()["recording_status"] == "recorded"
@@ -209,10 +213,15 @@ def test_topic_recording_reads_and_saves_without_starting_from_app(extraction_ap
     assert saved.status_code == 200, saved.text
     assert saved.json()["session_id"] == result.json()["session_id"]
     listed = client.get(listing, headers=recipient).json()
-    assert [item["id"] for item in listed["items"]] == [result.json()["id"], saved.json()["id"]]
+    assert [item["fragment_id"] for item in listed["items"]] == [result.json()["fragment_id"], saved.json()["fragment_id"]]
     assert client.post(f"{RELATIONSHIPS}/{relation}/revoke", headers=recipient).status_code == 200
     assert client.get(listing, headers=recipient).status_code == 404
     assert client.post(complete, headers=recipient, json=receipt).status_code == 404
+    unified = f"{V2}/recording-sessions/{fragment['session_id']}/material-uploads"
+    blocked = client.post(
+        f"{unified}/batch", headers=recipient, json={"items": [{**second, "purpose": "recording"}]},
+    )
+    assert blocked.json()["items"][0]["status"] == "failed"
 
 
 def test_family_prompt_list_sort_and_pagination(memory_api, monkeypatch):
@@ -232,10 +241,10 @@ def test_family_prompt_list_sort_and_pagination(memory_api, monkeypatch):
             params.get("page", 1), params.get("page_size", 20)
         )
         assert page["total"] == (len(expected) if total is None else total)
-        assert [item["id"] for item in page["items"]] == expected
+        assert [item["permission_id" if path == PERMISSIONS else "family_prompt_id"] for item in page["items"]] == expected
 
-    first = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["id"]
-    second = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 3}).json()["id"]
+    first = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2}).json()["permission_id"]
+    second = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 3}).json()["permission_id"]
     list_ids(PERMISSIONS, recipient, [second, first])
     list_ids(PERMISSIONS, recipient, [second], total=2, sort="id_asc", page=2, page_size=1)
     list_ids(PERMISSIONS, recipient, [second, first], sort="id_desc", paginate=True)
@@ -247,7 +256,7 @@ def test_family_prompt_list_sort_and_pagination(memory_api, monkeypatch):
         BASE,
         headers=sender,
         json={"permission_id": first, "client_prompt_id": str(uuid4()), "title": "草稿"},
-    ).json()["id"]
+    ).json()["family_prompt_id"]
     now = datetime.now(timezone.utc)
     with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
         db.get(FamilyPrompt, a).created_at = now
@@ -289,7 +298,7 @@ def test_family_prompt_complete_shares_current_recordings_only(memory_api, monke
     )
     permission = client.post(PERMISSIONS, headers=recipient, json={"sender_user_id": 2})
     assert permission.status_code == 201, permission.text
-    prompt, _ = send_prompt(client, sender, permission.json()["id"], "旧时故事")
+    prompt, _ = send_prompt(client, sender, permission.json()["permission_id"], "旧时故事")
     path = f"{BASE}/{prompt}"
     assert client.get(f"{path}/story", headers=sender).status_code == 404
     assert client.post(f"{path}/complete", headers=sender).status_code == 404
@@ -319,11 +328,11 @@ def test_family_prompt_complete_shares_current_recordings_only(memory_api, monke
             headers=recipient,
             json={
                 "source_type": "audio",
-                "source_asset_id": confirmed.json()["id"],
+                "source_asset_id": confirmed.json()["asset_id"],
             },
         )
         assert saved.status_code == 201, saved.text
-        fragment_id = saved.json()["id"]
+        fragment_id = saved.json()["fragment_id"]
         # 模拟服务端 ASR 已提交转写，上传音频的客户端不能同时提供原始转写。
         with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
             db.get(MemoryFragment, fragment_id).transcript_raw = transcript
@@ -350,7 +359,7 @@ def test_family_prompt_complete_shares_current_recordings_only(memory_api, monke
     assert shared.headers["Cache-Control"] == "no-store"
     assert "session_id" not in shared.json()
     [fragment] = shared.json()["fragments"]
-    assert fragment["id"] == first and fragment["transcript"] == "这段故事可以分享"
+    assert fragment["fragment_id"] == first and fragment["transcript"] == "这段故事可以分享"
     assert fragment["duration_ms"] == 1500
     assert client.get(fragment["audio_url"]).content == audio
     assert client.get(f"{path}/story", headers=stranger).status_code == 404

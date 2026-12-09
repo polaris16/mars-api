@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field
 
 # 提供者可按登记 ID 排序。
 ContributorSort = Literal["default", "id_asc", "id_desc"]
@@ -24,7 +24,7 @@ class ContributorConsentRequest(BaseModel):
 class ContributorResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: int = Field(serialization_alias="contributor_id")
     session_id: int
     account_user_id: int
     contributor_type: Literal["owner", "registered_user"]
@@ -35,11 +35,6 @@ class ContributorResponse(BaseModel):
     consent_status: Literal["pending", "accepted", "withdrawn"]
     consented_at: datetime | None
     is_eligible: bool = False
-
-    @computed_field
-    @property
-    def contributor_id(self) -> int:
-        return self.id
 
 
 class ContributorPage(BaseModel):

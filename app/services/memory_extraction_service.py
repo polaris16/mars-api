@@ -33,6 +33,7 @@ from app.schemas.memory_extraction import (
     ExtractionRequest,
     MemoryElementPage,
     MemoryElementResponse,
+    MemoryEntityReference,
     MemoryProvenanceResponse,
     SourceKind,
     StructuredElement,
@@ -980,7 +981,10 @@ class MemoryExtractionService:
             response.verification_status = "pending"
         if row.draft_version_id is not None:
             # [删除-旧] response.entities = MemoryEntityService.element_refs(db, row.id)
-            response.entities = MemoryEntityService.element_refs(db, row.id, shared=shared)
+            response.entities = [
+                MemoryEntityReference.model_validate(ref)
+                for ref in MemoryEntityService.element_refs(db, row.id, shared=shared)
+            ]
         return response
 
     def get_provenance(

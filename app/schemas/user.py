@@ -2,13 +2,13 @@
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, computed_field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: int = Field(serialization_alias="user_id")
     username: str
     display_name: str | None
     phone: str
@@ -21,8 +21,3 @@ class UserResponse(BaseModel):
     updated_by: int | None
     updated_at: datetime
     is_del: bool
-
-    @computed_field
-    @property
-    def user_id(self) -> int:
-        return self.id

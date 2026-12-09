@@ -58,8 +58,8 @@ def get_recommended_topics(
     mode: TopicMode = "recommended",
     source: TopicSource | None = None,
 ) -> TopicRecommendationResponse:
+    response.headers["Cache-Control"] = "no-store"
     if mode == "catalog":
-        response.headers["Cache-Control"] = "no-store"
         return service.get_catalog(
             session, inspect(current_user).identity[0], source or "all", page, page_size,
             paginate=paginate, sort=sort, get_storage=lambda: get_object_storage_service(request),
@@ -90,7 +90,10 @@ def start_topic_recording(topic_id: Id, user: CurrentUser, db: Db, response: Res
 
 
 # [新增] 话题页按当前用户读取录音，浏览不会创建会话。
-@router.get("/{topic_id}/recordings", response_model=FragmentPage, summary="查询本人话题录音")
+@router.get(
+    "/{topic_id}/recordings", response_model=FragmentPage, summary="查询本人话题录音",
+    deprecated=True,
+)
 def list_topic_recordings(
     topic_id: Id, user: CurrentUser, db: Db, storage: Storage, memory: Memories, response: Response,
     page: Annotated[int, Query(ge=1)] = 1,
@@ -108,7 +111,9 @@ def list_topic_recordings(
     )
 
 
-@media_router.post("/{topic_id}/recording-uploads", response_model=RegionalSourceResponse)
+@media_router.post(
+    "/{topic_id}/recording-uploads", response_model=RegionalSourceResponse, deprecated=True,
+)
 def authorize_topic_recording(
     topic_id: Id, body: TopicRecordingUpload, user: CurrentUser, db: Db, storage: Storage,
     memory: Memories, response: Response,
@@ -120,6 +125,7 @@ def authorize_topic_recording(
 
 @media_router.post(
     "/{topic_id}/recording-uploads/{asset_id}/complete", response_model=FragmentCreatedResponse,
+    deprecated=True,
 )
 def save_topic_recording(
     topic_id: Id, asset_id: Id, body: TopicRecordingComplete, user: CurrentUser, db: Db,

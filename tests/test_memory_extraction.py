@@ -263,7 +263,7 @@ def test_versioned_memory_processing_edit_and_entity_resolution(extraction_api):
     patched = client.patch(SESSION, headers=OWNER, json={"visibility": "private"})
     assert patched.status_code == 200 and patched.json()["visibility"] == "private"
     fragment = save_text(client, "我跟陈师傅学手艺。\n后来去了上海。")
-    root = f"{FRAGMENTS}/{fragment['id']}"
+    root = f"{FRAGMENTS}/{fragment['fragment_id']}"
     initial = client.get(f"{root}/processing", headers=OWNER).json()
     assert initial["organization"]["status"] == "queued"
     assert initial["upload_processed_at"] is None
@@ -279,7 +279,7 @@ def test_versioned_memory_processing_edit_and_entity_resolution(extraction_api):
     assert progress["upload_processed_at"]
     item = progress["extraction"]["elements"][0]
     assert item["verification_status"] == "pending"
-    evidence = client.get(f"{ELEMENTS}/{item['id']}/provenance", headers=OWNER).json()
+    evidence = client.get(f"{ELEMENTS}/{item['element_id']}/provenance", headers=OWNER).json()
     (reference,) = evidence["draft_references"]
     assert reference["source_references"][0]["text_ranges"] == [{"start_offset": 0, "end_offset": 9}]
 
@@ -288,7 +288,7 @@ def test_versioned_memory_processing_edit_and_entity_resolution(extraction_api):
     assert candidate["mention_text"] == "陈师傅"
     # [新增] 检查候选排序仍只返回当前元素的待确认项。
     sorted_candidates = client.get(
-        candidates, headers=OWNER, params={"sort": "id_desc", "element_id": item["id"]}
+        candidates, headers=OWNER, params={"sort": "id_desc", "element_id": item["element_id"]}
     )
     assert sorted_candidates.status_code == 200
     assert sorted_candidates.json()["items"] == [candidate]
@@ -297,7 +297,7 @@ def test_versioned_memory_processing_edit_and_entity_resolution(extraction_api):
         "action": "create_new",
         "canonical_name": "陈师傅",
     }
-    resolve = f"{candidates}/{candidate['id']}/resolutions"
+    resolve = f"{candidates}/{candidate['candidate_id']}/resolutions"
     decision = client.post(resolve, headers=OWNER, json=payload)
     assert decision.status_code == 201, decision.text
     assert client.post(resolve, headers=OWNER, json=payload).json() == decision.json()
@@ -313,8 +313,8 @@ def test_versioned_memory_processing_edit_and_entity_resolution(extraction_api):
         "source_revision_id": progress["source_revision_id"],
         "base_version_id": draft_id,
         "paragraphs": [
-            {"id": first["id"], "text": first["text"]},
-            {"id": second["id"], "text": "后来去了北京。"},
+            {"id": first["paragraph_id"], "text": first["text"]},
+            {"id": second["paragraph_id"], "text": "后来去了北京。"},
         ],
     }
     headers = {**OWNER, "Idempotency-Key": str(uuid4())}
@@ -322,11 +322,11 @@ def test_versioned_memory_processing_edit_and_entity_resolution(extraction_api):
     assert revised.status_code == 201, revised.text
     assert client.post(f"{root}/draft-versions", headers=headers, json=update).json() == revised.json()
     assert client.post(f"{root}/draft-versions", headers=OWNER, json=update).status_code == 409
-    assert client.get(f"{ELEMENTS}/{item['id']}", headers=OWNER).status_code == 404
+    assert client.get(f"{ELEMENTS}/{item['element_id']}", headers=OWNER).status_code == 404
     with factory() as db:
         assert pipeline.extraction.run(db)
     new_items = client.get(ELEMENTS, headers=OWNER).json()["items"]
-    assert new_items[0]["entities"][0]["id"] == entity_id
+    assert new_items[0]["entities"][0]["entity_id"] == entity_id
     assert new_items[1]["summary"] == "后来去了北京。"
     assert client.get(f"{root}/draft-versions", headers=OWNER).json()["total"] == 2
     # [新增] 元素与整理稿先排序再切页，当前稿版本标识继续返回。
@@ -337,14 +337,14 @@ def test_versioned_memory_processing_edit_and_entity_resolution(extraction_api):
     drafts = f"{root}/draft-versions"
     sorted_drafts = client.get(drafts, headers=OWNER, params={"sort": "id_asc", "page_size": 1})
     assert sorted_drafts.status_code == 200
-    assert sorted_drafts.json()["items"][0]["id"] == draft_id
-    assert sorted_drafts.json()["active_version_id"] == revised.json()["id"]
+    assert sorted_drafts.json()["items"][0]["draft_version_id"] == draft_id
+    assert sorted_drafts.json()["active_version_id"] == revised.json()["draft_version_id"]
     entities = f"{SESSION}/memory-entities"
     sorted_entities = client.get(
         entities, headers=OWNER, params={"sort": "name_desc", "page_size": 1}
     )
     assert sorted_entities.status_code == 200
-    assert sorted_entities.json()["items"][0]["id"] == entity_id
+    assert sorted_entities.json()["items"][0]["entity_id"] == entity_id
     for path in (candidates, ELEMENTS, drafts, entities):
         assert client.get(path, headers=OWNER, params={"paginate": "false"}).status_code == 422
 
@@ -353,11 +353,11 @@ def test_versioned_org_failed_job_can_retry_then_extraction_can_fallback(extract
     client, factory = extraction_api
     client.patch(SESSION, headers=OWNER, json={"visibility": "private"})
     fragment = save_text(client, "我写下了一段回忆。")
-    root = f"{FRAGMENTS}/{fragment['id']}"
+    root = f"{FRAGMENTS}/{fragment['fragment_id']}"
     settings = get_settings()
     monkeypatch.setattr(settings, "ai_text_max_attempts", 1)
     with factory.begin() as db:
-        job = db.scalar(select(AIProcessingJob).where(AIProcessingJob.source_fragment_id == fragment["id"]))
+        job = db.scalar(select(AIProcessingJob).where(AIProcessingJob.source_fragment_id == fragment["fragment_id"]))
         job.max_attempts = 1
 
     def fail(*args, **kwargs):
@@ -394,17 +394,17 @@ def _open_versioned_text(client, factory, source, **fields):
     with factory() as db:
         assert pipeline.run(db, "organization")
         assert pipeline.extraction.run(db)
-    path = f"{FRAGMENTS}/{fragment['id']}"
+    path = f"{FRAGMENTS}/{fragment['fragment_id']}"
     progress = client.get(f"{path}/processing", headers=OWNER).json()
     draft = client.get(f"{path}/draft-versions/{progress['draft_version_id']}", headers=OWNER).json()
     return path, draft
 
 
 def _revise_last_paragraph(client, path, draft, text):
-    paragraphs = [{"id": item["id"], "text": item["text"]} for item in draft["paragraphs"]]
+    paragraphs = [{"id": item["paragraph_id"], "text": item["text"]} for item in draft["paragraphs"]]
     paragraphs[-1]["text"] = text
     revised = client.post(f"{path}/draft-versions", headers=OWNER, json={
-        "source_revision_id": draft["source_revision_id"], "base_version_id": draft["id"],
+        "source_revision_id": draft["source_revision_id"], "base_version_id": draft["draft_version_id"],
         "paragraphs": paragraphs,
     })
     assert revised.status_code == 201, revised.text
@@ -432,16 +432,16 @@ def test_automatic_entity_keeps_id_after_unrelated_paragraph_edit(extraction_api
     with factory() as db:
         assert MemoryExtractionService().run(db)
     (new,) = client.get(ELEMENTS, headers=OWNER).json()["items"]
-    assert new["draft_version_id"] == revised["id"]
+    assert new["draft_version_id"] == revised["draft_version_id"]
     assert new["entities"] == [entity]
-    detail = client.get(f"{SESSION}/memory-entities/{entity['id']}", headers=OWNER).json()
-    assert detail["evidence"][0]["draft_references"][0]["draft_version_id"] == revised["id"]
+    detail = client.get(f"{SESSION}/memory-entities/{entity['entity_id']}", headers=OWNER).json()
+    assert detail["evidence"][0]["draft_references"][0]["draft_version_id"] == revised["draft_version_id"]
 
 
 def _confirm_fixture_entity(client, action, **target):
     candidates = f"{SESSION}/entity-candidates"
     (candidate,) = client.get(candidates, headers=OWNER).json()["items"]
-    response = client.post(f"{candidates}/{candidate['id']}/resolutions", headers=OWNER, json={
+    response = client.post(f"{candidates}/{candidate['candidate_id']}/resolutions", headers=OWNER, json={
         "expected_revision": candidate["revision"], "action": action, **target,
     })
     assert response.status_code == 201, response.text
@@ -468,7 +468,7 @@ def test_manual_entity_confirmation_survives_paraphrase_and_stays_in_fragment(ex
         assert MemoryExtractionService().run(db)
     (item,) = client.get(ELEMENTS, headers=OWNER).json()["items"]
     assert item["summary"] == _changed_summary(quote)[0].summary
-    assert [entity["id"] for entity in item["entities"]] == [confirmed["entity_id"]]
+    assert [entity["entity_id"] for entity in item["entities"]] == [confirmed["entity_id"]]
 
     other = save_text(client, f"那是我去二厂以后。\n{quote}")
     pipeline = MemoryPipelineService()
@@ -476,11 +476,11 @@ def test_manual_entity_confirmation_survives_paraphrase_and_stays_in_fragment(ex
         assert pipeline.run(db, "organization")
         assert pipeline.extraction.run(db)
     (unconfirmed,) = client.get(
-        ELEMENTS, params={"source_fragment_id": other["id"]}, headers=OWNER
+        ELEMENTS, params={"source_fragment_id": other["fragment_id"]}, headers=OWNER
     ).json()["items"]
     assert unconfirmed["entities"] == []
     (candidate,) = client.get(f"{SESSION}/entity-candidates", headers=OWNER).json()["items"]
-    assert candidate["element_id"] == unconfirmed["id"]
+    assert candidate["element_id"] == unconfirmed["element_id"]
 
 
 def test_rejected_entity_match_survives_paraphrased_summary(extraction_api, monkeypatch):
@@ -516,9 +516,9 @@ def test_repeated_entity_quote_keeps_candidate_and_requires_location(extraction_
     assert evidence["draft_references"] == []
     choices = evidence["possible_locations"]
     assert [choice["draft_references"][0]["paragraph_id"] for choice in choices] == [
-        item["id"] for item in draft["paragraphs"]
+        item["paragraph_id"] for item in draft["paragraphs"]
     ]
-    resolve = f"{path}/{candidate['id']}/resolutions"
+    resolve = f"{path}/{candidate['candidate_id']}/resolutions"
     decision = {
         "expected_revision": candidate["revision"], "action": "create_new", "canonical_name": "陈师傅",
     }
@@ -555,7 +555,7 @@ def _save_versioned_text_file(client, factory, text):
         FRAGMENTS, headers=OWNER, json={"source_type": "text", "source_asset_id": 25},
     )
     assert saved.status_code == 201, saved.text
-    return f"{FRAGMENTS}/{saved.json()['id']}"
+    return f"{FRAGMENTS}/{saved.json()['fragment_id']}"
 
 
 def _save_first_manual_draft(client, path):
@@ -608,7 +608,7 @@ def test_automatic_organization_cannot_overwrite_concurrent_manual_draft(extract
         assert db.get(AIProcessingJob, job_id).status == "cancelled"
     (manual,) = drafts
     listing = client.get(f"{path}/draft-versions", headers=OWNER).json()
-    assert listing["active_version_id"] == manual["id"]
+    assert listing["active_version_id"] == manual["draft_version_id"]
     assert listing["total"] == 1
 
 
@@ -656,7 +656,7 @@ def _append_review_quote(client, factory, session_id, quote, narrator=1):
     })
     assert response.status_code == 201, response.text
     _finish_versioned_source(factory)
-    return response.json()["id"]
+    return response.json()["fragment_id"]
 
 
 def _run_review(factory):
@@ -702,7 +702,7 @@ def test_review_requires_evidence_for_extracted_time(
     assert element["time_start"] == start
     assert client.get(REVIEW_QUESTIONS, headers=OWNER).json()["total"] == 0
     with factory() as db:
-        reason = db.get(MemoryElement, element["id"]).verification_reason
+        reason = db.get(MemoryElement, element["element_id"]).verification_reason
         assert reason == ("time_source_mismatch" if expected == "pending" else None)
 
 
@@ -730,11 +730,11 @@ def test_review_cross_session_answer_replay_and_ownership(extraction_api, monkey
         client.get(REVIEW_QUESTIONS, headers=OWNER, params={"paginate": "false"}).status_code == 422
     )
     assert client.get(REVIEW_QUESTIONS).status_code == 401
-    endpoint = f"{REVIEW_QUESTIONS}/{question['id']}/answers"
+    endpoint = f"{REVIEW_QUESTIONS}/{question['review_question_id']}/answers"
     body = {
         "expected_revision": question["revision"],
         "action": "confirm",
-        "selected_option_id": question["options"][0]["id"],
+        "selected_option_id": question["options"][0]["option_id"],
     }
     assert client.post(endpoint, headers=VIEWER, json=body).status_code == 404
     assert (
@@ -766,7 +766,7 @@ def test_review_cannot_remember_reopens_and_source_deletion_invalidates_question
     fragments = _seed_review_case(client, factory, monkeypatch, context="我和姐姐把父亲留下的缝纫机搬进棉纺厂宿舍。")
     _run_review(factory)
     (question,) = client.get(REVIEW_QUESTIONS, headers=OWNER).json()["items"]
-    path = f"{REVIEW_QUESTIONS}/{question['id']}"
+    path = f"{REVIEW_QUESTIONS}/{question['review_question_id']}"
     revision = {"expected_revision": question["revision"]}
     response = client.post(f"{path}/answers", headers=OWNER, json={**revision, "action": "cannot_remember"})
     assert response.status_code == 202, response.text
@@ -781,10 +781,10 @@ def test_review_cannot_remember_reopens_and_source_deletion_invalidates_question
     assert client.post(f"{path}/reopen", headers=OWNER, json=revision).json() == reopened.json()
     _run_review(factory)
     (current,) = client.get(REVIEW_QUESTIONS, headers=OWNER).json()["items"]
-    assert current["id"] != question["id"] and current["revision"] == question["revision"] + 1
+    assert current["review_question_id"] != question["review_question_id"] and current["revision"] == question["revision"] + 1
     assert client.delete(f"/api/recording-sessions/12/fragments/{fragments[1]}", headers=OWNER).status_code == 200
     assert client.get(REVIEW_QUESTIONS, headers=OWNER).json()["total"] == 0
-    rejected = client.post(f"{REVIEW_QUESTIONS}/{current['id']}/answers", headers=OWNER, json={
+    rejected = client.post(f"{REVIEW_QUESTIONS}/{current['review_question_id']}/answers", headers=OWNER, json={
         "expected_revision": current["revision"], "action": "skip",
     })
     assert rejected.status_code == 409, rejected.text
@@ -799,14 +799,14 @@ def test_review_distinguishes_events_and_preserves_correction_evidence(extractio
     _run_review(factory)
     (clarification,) = client.get(REVIEW_QUESTIONS, headers=OWNER).json()["items"]
     assert clarification["kind"] == "clarify_event"
-    answer_url = f"{REVIEW_QUESTIONS}/{clarification['id']}/answers"
+    answer_url = f"{REVIEW_QUESTIONS}/{clarification['review_question_id']}/answers"
     assert client.post(answer_url, headers=OWNER, json={
         "expected_revision": clarification["revision"], "action": "confirm", "selected_option_id": "same-event",
     }).status_code == 202
     _run_review(factory)
     (question,) = client.get(REVIEW_QUESTIONS, headers=OWNER).json()["items"]
     assert question["kind"] == "confirm_value"
-    accepted = client.post(f"{REVIEW_QUESTIONS}/{question['id']}/answers", headers=OWNER, json={
+    accepted = client.post(f"{REVIEW_QUESTIONS}/{question['review_question_id']}/answers", headers=OWNER, json={
         "expected_revision": question["revision"], "action": "correct", "answer_text": "搬家发生在1984年。",
     })
     assert accepted.status_code == 202, accepted.text
@@ -815,8 +815,8 @@ def test_review_distinguishes_events_and_preserves_correction_evidence(extractio
     assert follow_up["kind"] == "follow_up"
     assert any(item["answer_id"] == accepted.json()["answer_id"] for item in follow_up["evidence"])
     option = next(item for item in follow_up["options"] if item["label"] == "1984 年")
-    assert client.post(f"{REVIEW_QUESTIONS}/{follow_up['id']}/answers", headers=OWNER, json={
-        "expected_revision": follow_up["revision"], "action": "confirm", "selected_option_id": option["id"],
+    assert client.post(f"{REVIEW_QUESTIONS}/{follow_up['review_question_id']}/answers", headers=OWNER, json={
+        "expected_revision": follow_up["revision"], "action": "confirm", "selected_option_id": option["option_id"],
     }).status_code == 202
     _run_review(factory)
     assert client.get(REVIEW_QUESTIONS, headers=OWNER).json()["total"] == 0
@@ -915,7 +915,7 @@ def test_review_asks_about_similar_event_before_comparing_dates(extraction_api, 
     assert question["kind"] == "clarify_event"
     assert len(question["evidence"]) == 2
     assert client.get(ELEMENTS, headers=OWNER).json()["items"][0]["verification_status"] == "pending"
-    answered = client.post(f"{REVIEW_QUESTIONS}/{question['id']}/answers", headers=OWNER, json={
+    answered = client.post(f"{REVIEW_QUESTIONS}/{question['review_question_id']}/answers", headers=OWNER, json={
         "expected_revision": question["revision"], "action": "confirm", "selected_option_id": decision,
     })
     assert answered.status_code == 202, answered.text
@@ -957,14 +957,14 @@ def test_review_rejects_old_question_after_relevant_evidence_commits(extraction_
     _append_review_quote(client, factory, 12, f"1987年{description}")
     assert client.get(REVIEW_QUESTIONS, headers=OWNER).json()["total"] == 0
     body = {"expected_revision": old["revision"], "action": "confirm",
-            "selected_option_id": old["options"][0]["id"]}
-    reply = client.post(f"{REVIEW_QUESTIONS}/{old['id']}/answers", headers=OWNER, json=body)
+            "selected_option_id": old["options"][0]["option_id"]}
+    reply = client.post(f"{REVIEW_QUESTIONS}/{old['review_question_id']}/answers", headers=OWNER, json=body)
     assert reply.status_code == 409, reply.text
     with factory() as db:
         assert db.scalar(select(MemoryReviewAnswer.id)) is None
     _run_review(factory)
     (updated,) = client.get(REVIEW_QUESTIONS, headers=OWNER).json()["items"]
-    assert updated["id"] != old["id"] and len(updated["evidence"]) == 3
+    assert updated["review_question_id"] != old["review_question_id"] and len(updated["evidence"]) == 3
     if near:
         assert updated["kind"] == "clarify_event"
     else:
@@ -979,7 +979,7 @@ def test_review_replays_answer_already_accepted_before_new_evidence(extraction_a
     _seed_review_case(client, factory, monkeypatch, context=context)
     _run_review(factory)
     (question,) = client.get(REVIEW_QUESTIONS, headers=OWNER).json()["items"]
-    path = f"{REVIEW_QUESTIONS}/{question['id']}/answers"
+    path = f"{REVIEW_QUESTIONS}/{question['review_question_id']}/answers"
     body = {"expected_revision": question["revision"], "action": "cannot_remember"}
     accepted = client.post(path, headers=OWNER, json=body)
     assert accepted.status_code == 202, accepted.text
@@ -987,7 +987,7 @@ def test_review_replays_answer_already_accepted_before_new_evidence(extraction_a
     retransmission = client.post(path, headers=OWNER, json=body)
     assert retransmission.status_code == 202
     assert retransmission.json() == accepted.json()
-    assert client.post(f"{REVIEW_QUESTIONS}/{question['id']}/reopen", headers=OWNER, json={
+    assert client.post(f"{REVIEW_QUESTIONS}/{question['review_question_id']}/reopen", headers=OWNER, json={
         "expected_revision": question["revision"],
     }).status_code == 409
 
@@ -1027,7 +1027,7 @@ def test_app_transcript_persists_text_source_and_actual_narrator(extraction_api)
     raw = "我跟陈师傅学手艺。"
     fragment = save_text(client, raw, source_origin="app_asr", narrator_user_id=2)
     _finish_versioned_source(factory)
-    path = f"{FRAGMENTS}/{fragment['id']}"
+    path = f"{FRAGMENTS}/{fragment['fragment_id']}"
     progress = client.get(f"{path}/processing", headers=OWNER).json()
     assert progress["source_kind"] == "app_asr" and progress["asr"]["status"] == "skipped"
     (candidate,) = client.get(f"{SESSION}/entity-candidates", headers=OWNER).json()["items"]
@@ -1040,7 +1040,7 @@ def test_app_transcript_persists_text_source_and_actual_narrator(extraction_api)
         source = db.get(MemorySourceRevision, progress["source_revision_id"])
         assert source.source_text == raw
         assert source.created_by == 1 and source.transcript_segments[0]["narrator_user_id"] == 2
-        assert db.get(MemoryFragment, fragment["id"]).source_asset_id is None
+        assert db.get(MemoryFragment, fragment["fragment_id"]).source_asset_id is None
 
 
 def test_narrator_span_overrides_default_and_scopes_relative_mentions(extraction_api, monkeypatch):
@@ -1114,7 +1114,7 @@ def test_uploaded_audio_uses_backend_asr_with_optional_intervals(extraction_api,
     ).status_code == 422
     saved = client.post(FRAGMENTS, headers=OWNER, json=fields)
     assert saved.status_code == 201, saved.text
-    path = f"{FRAGMENTS}/{saved.json()['id']}"
+    path = f"{FRAGMENTS}/{saved.json()['fragment_id']}"
     assert client.put(
         f"{path}/transcript-raw", headers=OWNER, json={"transcript_raw": "App 转写"},
     ).status_code == 409
@@ -1155,7 +1155,7 @@ def test_audio_narrator_survives_blocked_asr_and_manual_submit(extraction_api, m
         "source_type": "audio", "source_asset_id": 25, "narrator_user_id": 2,
     })
     assert saved.status_code == 201, saved.text
-    path = f"{FRAGMENTS}/{saved.json()['id']}"
+    path = f"{FRAGMENTS}/{saved.json()['fragment_id']}"
     status = client.get(f"{path}/processing", headers=OWNER).json()["asr"]
     assert status["status"] == "blocked" and status["reason_code"] == "PROCESSING_UNAVAILABLE"
     monkeypatch.setattr(settings, "ai_asr_enabled", True)
@@ -1239,7 +1239,7 @@ def test_mock_success_returns_at_most_three_verifiable_quotes_offline(extraction
     fragment = save_text(client, source)
     assert fragment["extraction_job"]["status"] == "succeeded"
     assert fragment["extraction_job"]["element_count"] == 3
-    rows = client.get(ELEMENTS, headers=OWNER, params={"source_fragment_id": fragment["id"]})
+    rows = client.get(ELEMENTS, headers=OWNER, params={"source_fragment_id": fragment["fragment_id"]})
     assert rows.status_code == 200
     items = rows.json()["items"]
     assert [item["summary"] for item in items] == [first, second, long_sentence[:120]]
@@ -1251,7 +1251,7 @@ def test_mock_success_returns_at_most_three_verifiable_quotes_offline(extraction
         )
         assert item["overall_confidence"] is None and item["location_description"] is None
     evidence = [
-        client.get(f"{ELEMENTS}/{item['id']}/provenance", headers=OWNER).json() for item in items
+        client.get(f"{ELEMENTS}/{item['element_id']}/provenance", headers=OWNER).json() for item in items
     ]
     assert evidence[0]["source_quote"] == first
     assert evidence[0]["start_offset"] is None and evidence[0]["end_offset"] is None
@@ -1283,31 +1283,31 @@ def test_mock_retry_once_keeps_original_scenario_after_configuration_switch(
         None,
     )
     assert (
-        client.get(ELEMENTS, headers=OWNER, params={"source_fragment_id": empty["id"]}).json()[
+        client.get(ELEMENTS, headers=OWNER, params={"source_fragment_id": empty["fragment_id"]}).json()[
             "items"
         ]
         == []
     )
 
-    run_due_attempt(factory, queued["id"])
-    finished = client.get(f"{SESSION}/extraction-jobs/{queued['id']}", headers=OWNER).json()
+    run_due_attempt(factory, queued["job_id"])
+    finished = client.get(f"{SESSION}/extraction-jobs/{queued['job_id']}", headers=OWNER).json()
     assert (
-        finished["id"],
+        finished["job_id"],
         finished["status"],
         finished["attempt_count"],
         finished["element_count"],
     ) == (
-        queued["id"],
+        queued["job_id"],
         "succeeded",
         2,
         1,
     )
     assert finished["error_code"] is None and finished["next_retry_at"] is None
     with factory() as db:
-        old_job = db.get(AIProcessingJob, queued["id"])
+        old_job = db.get(AIProcessingJob, queued["job_id"])
         assert old_job.input_payload["mock_scenario"] == "retry_once"
         assert old_job.input_payload["model_provider"] == "mock"
-        assert db.get(AIProcessingJob, empty_job["id"]).input_payload["mock_scenario"] == "empty"
+        assert db.get(AIProcessingJob, empty_job["job_id"]).input_payload["mock_scenario"] == "empty"
         assert len(old_job.result_payload["failures"]) == 1
 
 
@@ -1316,7 +1316,7 @@ def test_legacy_mock_job_without_saved_scenario_uses_success(extraction_api, mon
     monkeypatch.setattr(get_settings(), "ai_text_mock_scenario", "empty")
     with monkeypatch.context() as no_sync:
         no_sync.setattr(MemoryExtractionService, "run", lambda *_args, **_kwargs: False)
-        job_id = save_text(client)["extraction_job"]["id"]
+        job_id = save_text(client)["extraction_job"]["job_id"]
     with factory.begin() as db:
         job = db.get(AIProcessingJob, job_id)
         job.input_payload = {
@@ -1335,16 +1335,16 @@ def test_synchronous_extraction_is_idempotent_and_provenance_is_scoped(extractio
     fragment = save_text(client, source)
     job = fragment["extraction_job"]
     assert (job["status"], job["attempt_count"], job["element_count"]) == ("succeeded", 1, 1)
-    jobs = f"{FRAGMENTS}/{fragment['id']}/extraction-jobs"
+    jobs = f"{FRAGMENTS}/{fragment['fragment_id']}/extraction-jobs"
     assert client.post(jobs, headers=OWNER, json={}).json() == job
     assert client.get(jobs, headers=VIEWER).json()["total"] == 1
     assert client.post(jobs, headers=VIEWER, json={}).status_code == 403
-    assert client.get(f"{SESSION}/extraction-jobs/{job['id']}", headers=OUTSIDER).status_code == 404
+    assert client.get(f"{SESSION}/extraction-jobs/{job['job_id']}", headers=OUTSIDER).status_code == 404
     rows = client.get(
-        ELEMENTS, headers=VIEWER, params={"processing_job_id": job["id"], "origin": "extracted"}
+        ELEMENTS, headers=VIEWER, params={"processing_job_id": job["job_id"], "origin": "extracted"}
     )
     (item,) = rows.json()["items"]
-    url = f"{ELEMENTS}/{item['id']}"
+    url = f"{ELEMENTS}/{item['element_id']}"
     assert client.get(url, headers=OWNER).json() == item
     assert client.get(url.replace("/11/", "/12/"), headers=OWNER).status_code == 404
     evidence = client.get(f"{url}/provenance", headers=VIEWER).json()
@@ -1356,9 +1356,9 @@ def test_synchronous_extraction_is_idempotent_and_provenance_is_scoped(extractio
     )
     with factory() as db:
         assert source not in json.dumps(
-            db.get(AIProcessingJob, job["id"]).input_payload, ensure_ascii=False
+            db.get(AIProcessingJob, job["job_id"]).input_payload, ensure_ascii=False
         )
-    assert client.delete(f"{FRAGMENTS}/{fragment['id']}", headers=OWNER).status_code == 200
+    assert client.delete(f"{FRAGMENTS}/{fragment['fragment_id']}", headers=OWNER).status_code == 200
     assert client.get(f"{url}/provenance", headers=VIEWER).status_code == 404
 
 
@@ -1369,7 +1369,7 @@ def test_fragment_save_idempotency_key_survives_retries_and_deletion(extraction_
     first = client.post(FRAGMENTS, headers=headers, json=payload)
     second = client.post(FRAGMENTS, headers=headers, json=payload)
     assert first.status_code == second.status_code == 201
-    assert first.json()["id"] == second.json()["id"]
+    assert first.json()["fragment_id"] == second.json()["fragment_id"]
     assert first.json()["extraction_job"] == second.json()["extraction_job"]
     assert (
         client.post(
@@ -1382,7 +1382,7 @@ def test_fragment_save_idempotency_key_survives_retries_and_deletion(extraction_
         assert len(db.scalars(select(AIProcessingJob)).all()) == 1
         assert len(db.scalars(select(MemoryElement)).all()) == 1
 
-    fragment_url = f"{FRAGMENTS}/{first.json()['id']}"
+    fragment_url = f"{FRAGMENTS}/{first.json()['fragment_id']}"
     assert client.delete(fragment_url, headers=OWNER).status_code == 200
     assert client.post(FRAGMENTS, headers=headers, json=payload).status_code == 409
     assert (
@@ -1419,7 +1419,7 @@ def test_late_raw_transcript_starts_extraction_once_and_preserves_evidence(extra
         created.status_code == 201
         and created.json()["extraction_skip_reason"] == "SOURCE_TEXT_REQUIRED"
     )
-    url = f"{FRAGMENTS}/{created.json()['id']}"
+    url = f"{FRAGMENTS}/{created.json()['fragment_id']}"
     assert client.patch(url, headers=OWNER, json={"transcript_edited": "校订稿"}).status_code == 200
     raw_url = f"{url}/transcript-raw"
     payload = {"transcript_raw": "  我的录音原文。\n"}
@@ -1438,7 +1438,7 @@ def test_late_raw_transcript_starts_extraction_once_and_preserves_evidence(extra
         client.put(raw_url, headers=OWNER, json={"transcript_raw": "不同原文"}).status_code == 409
     )
     (element,) = client.get(ELEMENTS, headers=OWNER).json()["items"]
-    proof = client.get(f"{ELEMENTS}/{element['id']}/provenance", headers=OWNER).json()
+    proof = client.get(f"{ELEMENTS}/{element['element_id']}/provenance", headers=OWNER).json()
     assert (proof["source_kind"], proof["source_quote"], proof["start_offset"]) == (
         "transcript_raw",
         "我的录音原文。",
@@ -1457,10 +1457,10 @@ def test_session_latest_recorded_at_tracks_live_fragments_after_backfill_and_del
 
     recorded_at, excerpt = summary()
     assert recorded_at.startswith("2020-02-02") and excerpt == "最新一段"
-    assert client.delete(f"{FRAGMENTS}/{latest['id']}", headers=OWNER).status_code == 200
+    assert client.delete(f"{FRAGMENTS}/{latest['fragment_id']}", headers=OWNER).status_code == 200
     recorded_at, excerpt = summary()
     assert recorded_at.startswith("2020-01-01") and excerpt == "补录旧内容"
-    assert client.delete(f"{FRAGMENTS}/{older['id']}", headers=OWNER).status_code == 200
+    assert client.delete(f"{FRAGMENTS}/{older['fragment_id']}", headers=OWNER).status_code == 200
     assert summary() == (None, None)
 
 
@@ -1473,43 +1473,43 @@ def test_retry_budget_fallback_and_manual_replacement(extraction_api, monkeypatc
     assert job["status"] == "queued" and job["error_code"] == "MODEL_TEMPORARY_ERROR"
     assert job["next_retry_at"] is not None
     assert client.get(ELEMENTS, headers=OWNER).json()["total"] == 0
-    job_url = f"{SESSION}/extraction-jobs/{job['id']}"
+    job_url = f"{SESSION}/extraction-jobs/{job['job_id']}"
     for attempts in (2, 3):
-        run_due_attempt(factory, job["id"])
+        run_due_attempt(factory, job["job_id"])
         status = client.get(job_url, headers=OWNER).json()
         assert status["attempt_count"] == attempts
         if attempts < 3:
             assert status["status"] == "queued" and status["fallback_element_id"] is None
     assert status["status"] == "failed" and status["element_count"] is None
     with factory() as db:
-        assert len(db.get(AIProcessingJob, job["id"]).result_payload["failures"]) == 3
+        assert len(db.get(AIProcessingJob, job["job_id"]).result_payload["failures"]) == 3
     fallback_id = status["fallback_element_id"]
     fallback = client.get(f"{ELEMENTS}/{fallback_id}", headers=VIEWER).json()
     assert fallback["origin"] == "fallback" and fallback["overall_confidence"] is None
     quote = client.get(f"{ELEMENTS}/{fallback_id}/provenance", headers=VIEWER).json()
     assert quote["source_text"] == source and quote["end_offset"] == len(source)
 
-    jobs = f"{FRAGMENTS}/{fragment['id']}/extraction-jobs"
-    retry = {"retry_of_job_id": job["id"]}
+    jobs = f"{FRAGMENTS}/{fragment['fragment_id']}/extraction-jobs"
+    retry = {"retry_of_job_id": job["job_id"]}
     result = client.post(jobs, headers=OWNER, json=retry)
     assert result.status_code == 200, result.text
-    assert result.json()["status"] == "succeeded" and result.json()["retry_of_job_id"] == job["id"]
-    assert result.json()["id"] != job["id"] and result.json()["attempt_count"] == 1
+    assert result.json()["status"] == "succeeded" and result.json()["retry_of_job_id"] == job["job_id"]
+    assert result.json()["job_id"] != job["job_id"] and result.json()["attempt_count"] == 1
     assert client.post(jobs, headers=OWNER, json=retry).json() == result.json()
     assert client.get(f"{ELEMENTS}/{fallback_id}", headers=OWNER).status_code == 404
     old_job = client.get(job_url, headers=OWNER).json()
     assert old_job["status"] == "failed" and old_job["fallback_element_id"] is None
     # [新增] 重跑前后的任务使用不同时间，验证排序取到更早任务。
     with factory() as db, db.begin():
-        current_job = db.get(AIProcessingJob, result.json()["id"])
-        db.get(AIProcessingJob, job["id"]).created_at = current_job.created_at - timedelta(days=1)
+        current_job = db.get(AIProcessingJob, result.json()["job_id"])
+        db.get(AIProcessingJob, job["job_id"]).created_at = current_job.created_at - timedelta(days=1)
     sorted_jobs = client.get(jobs, headers=OWNER, params={"sort": "created_at_asc", "page_size": 1})
     assert sorted_jobs.status_code == 200
-    assert sorted_jobs.json()["items"][0]["id"] == job["id"]
+    assert sorted_jobs.json()["items"][0]["job_id"] == job["job_id"]
     assert client.get(jobs, headers=OWNER, params={"paginate": "false"}).status_code == 422
     with factory() as db:
         assert (
-            db.get(AIProcessingJob, result.json()["id"]).input_payload["mock_scenario"] == "success"
+            db.get(AIProcessingJob, result.json()["job_id"]).input_payload["mock_scenario"] == "success"
         )
 
 
@@ -1522,7 +1522,7 @@ def test_configuration_and_external_opt_in(extraction_api, monkeypatch):
         fragment["extraction_job"] is None
         and fragment["extraction_skip_reason"] == "EXTRACTION_UNAVAILABLE"
     )
-    jobs = f"{FRAGMENTS}/{fragment['id']}/extraction-jobs"
+    jobs = f"{FRAGMENTS}/{fragment['fragment_id']}/extraction-jobs"
     assert client.post(jobs, headers=OWNER, json={}).status_code == 503
     monkeypatch.setattr(settings, "ai_text_enabled", True)
     monkeypatch.setattr(settings, "ai_text_provider", "openai-compatible")
@@ -1551,7 +1551,7 @@ def test_configuration_and_external_opt_in(extraction_api, monkeypatch):
     assert url == "https://models.test/v1/chat/completions" and payload["model"] == "test-model"
     assert json.loads(payload["messages"][1]["content"])["source_text"] == fragment["content_text"]
     with factory() as db:
-        assert "mock_scenario" not in db.get(AIProcessingJob, submitted.json()["id"]).input_payload
+        assert "mock_scenario" not in db.get(AIProcessingJob, submitted.json()["job_id"]).input_payload
 
 
 def test_unverifiable_model_evidence_uses_original_text_fallback(extraction_api, monkeypatch):
@@ -1574,7 +1574,7 @@ def test_unverifiable_model_evidence_uses_original_text_fallback(extraction_api,
     )
     (fallback,) = client.get(ELEMENTS, headers=OWNER).json()["items"]
     assert fallback["origin"] == "fallback" and fallback["summary"] == source
-    quote = client.get(f"{ELEMENTS}/{fallback['id']}/provenance", headers=OWNER).json()
+    quote = client.get(f"{ELEMENTS}/{fallback['element_id']}/provenance", headers=OWNER).json()
     assert quote["source_quote"] is None and quote["source_text"] == source
 
 
@@ -1609,7 +1609,7 @@ def test_text_file_is_loaded_using_verified_digest(extraction_api):
     assert response.status_code == 201, response.text
     assert response.json()["extraction_job"]["status"] == "succeeded"
     (item,) = client.get(ELEMENTS, headers=OWNER).json()["items"]
-    evidence = client.get(f"{ELEMENTS}/{item['id']}/provenance", headers=OWNER).json()
+    evidence = client.get(f"{ELEMENTS}/{item['element_id']}/provenance", headers=OWNER).json()
     assert evidence["source_kind"] == "text_file" and evidence["source_asset_id"] == 25
 
 
@@ -1617,7 +1617,7 @@ def test_stale_lease_cannot_publish(extraction_api, monkeypatch):
     client, factory = extraction_api
     run = MemoryExtractionService.run
     monkeypatch.setattr(MemoryExtractionService, "run", lambda *args, **kwargs: False)
-    job_id = save_text(client)["extraction_job"]["id"]
+    job_id = save_text(client)["extraction_job"]["job_id"]
     service = MemoryExtractionService()
     with factory() as db:
         first = service._claim(db, job_id)

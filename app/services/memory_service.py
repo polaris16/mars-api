@@ -407,6 +407,36 @@ class MemoryService:
                     return current, False
             return self.insert_session(session, owner_id, body), True
 
+    def other_session_id(self, db: Session, owner_id: int, *, create: bool = False) -> int:
+        """优先复用未分类会话，只在首次申请上传时创建。"""
+        db.rollback()
+        with db.begin():
+            if create:
+                # 同一账号的首次上传串行，数据库唯一索引作为最终约束。
+                owner = db.scalar(
+                    select(User.id)
+                    .where(User.id == owner_id, User.is_del.is_(False))
+                    .with_for_update()
+                )
+                if owner is None:
+                    raise self._not_found()
+            session_id = db.scalar(
+                select(MemorySession.id).where(
+                    MemorySession.owner_user_id == owner_id,
+                    MemorySession.session_kind == "other",
+                    MemorySession.is_del.is_(False),
+                )
+            )
+            if session_id is not None:
+                return session_id
+            if not create:
+                raise self._not_found()
+            row = self.insert_session(
+                db, owner_id, SessionCreate(title="说两句", visibility="secret"),
+                session_kind="other",
+            )
+            return row.id
+
     @staticmethod
     def _topic_session(db, actor, topic_id):
         # 旧数据归并前取最早的有效会话，避免同一话题反复切换 ID。
@@ -436,11 +466,14 @@ class MemoryService:
         return topic.title if topic is not None else None
 
     @staticmethod
-    def insert_session(session: Session, user_id: int, body: SessionCreate) -> MemorySession:
+    def insert_session(
+        session: Session, user_id: int, body: SessionCreate, *, session_kind: str = "regular",
+    ) -> MemorySession:
         """可在调用方的事务内创建故事会话。"""
         row = MemorySession(
             owner_user_id=user_id,
             topic_id=body.topic_id,
+            session_kind=session_kind,
             title=body.title,
             visibility=body.visibility or (
                 "private" if get_settings().memory_pipeline_enabled else None
@@ -588,6 +621,11 @@ class MemoryService:
         session.rollback()
         with session.begin():
             row, _ = self._session_access(session, actor, session_id, lock=True, owner_only=True)
+            if row.session_kind == "other" and (
+                values.get("topic_id") is not None
+                or values.get("visibility", "secret") != "secret"
+            ):
+                raise HTTPException(409, "未分类会话不能绑定话题或共享")
             if "topic_id" in values and values["topic_id"] != row.topic_id:
                 current = session.get(Topic, row.topic_id) if row.topic_id else None
                 if current and current.source_kind in ("family_prompt", "ai_follow_up"):
@@ -610,6 +648,8 @@ class MemoryService:
     def delete_session(self, session: Session, user: User, session_id: int) -> None:
         with session.begin():
             row, _ = self._session_access(session, user.id, session_id, lock=True, owner_only=True)
+            if row.session_kind == "other":
+                raise HTTPException(409, "未分类会话可以删除录音片段，不能删除会话")
             now = datetime.now(timezone.utc)
             row.is_del = True
             row.updated_by = user.id
@@ -885,6 +925,7 @@ class MemoryService:
         regional: bool = False,
         preferred_region: str | None = None,
         expected_topic_id: int | None = None,
+        check_source_write: bool = False,
     ) -> dict:
         settings = get_settings()
         # 先缓存标量主键；后续预检回滚会使 ORM 对象过期，不能再通过 user.id 触发隐式查询。
@@ -944,6 +985,8 @@ class MemoryService:
                 raise self._not_found()
             if body.purpose != "attachment":
                 self._require_source_owner(memory, role)
+                if check_source_write:
+                    self.require_session_source_write(session, user_id, memory)
             self._require_contribution(session, memory, user, role)
             batch_key = None
             if regional:
@@ -1114,6 +1157,15 @@ class MemoryService:
                 return resolved
         return asset
 
+    @staticmethod
+    def require_session_source_write(db: Session, actor: int, memory: MemorySession) -> None:
+        if memory.owner_user_id != actor:
+            raise HTTPException(403, "原始素材只能由会话所有者上传")
+        # 话题服务复用本服务来建立会话，因此在执行校验时再导入。
+        from app.services.topic_recording_service import require_session_recording_write
+
+        require_session_recording_write(db, actor, memory)
+
     def complete_upload(
         self,
         session: Session,
@@ -1127,6 +1179,7 @@ class MemoryService:
         source_upload_id: uuid.UUID | None = None,
         upload_receipt_url: str | None = None,
         expected_purpose: str | None = None,
+        check_source_write: bool = False,
     ) -> MediaAsset:
         user_id = user.id
         asset = self._asset(session, user_id, asset_id)
@@ -1138,6 +1191,8 @@ class MemoryService:
             self._require_contribution(session, memory, user, role)
             if source_upload_id is not None:
                 self._require_source_owner(memory, role)
+                if check_source_write:
+                    self.require_session_source_write(session, user_id, memory)
                 expected = f"users/{user_id}/{asset.purpose}/scope/{memory.id}/0/source-v2-{source_upload_id.hex}"
                 matches = (
                     asset.purpose in {"recording", "source"}

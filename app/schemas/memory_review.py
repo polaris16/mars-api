@@ -58,7 +58,7 @@ class ValidationJobCreate(BaseModel):
 
 
 class ReviewEvidenceResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="evidence_id")
     session_id: int | None = None
     element_id: int | None = None
     source_revision_id: int | None = None
@@ -68,13 +68,13 @@ class ReviewEvidenceResponse(BaseModel):
 
 
 class ReviewOption(BaseModel):
-    id: str
+    id: str = Field(serialization_alias="option_id")
     label: str
     evidence_ids: list[int]
 
 
 class ReviewQuestionResponse(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="review_question_id")
     revision: int
     conflict_group_id: int
     kind: Literal["clarify_event", "confirm_value", "follow_up"]
@@ -102,7 +102,7 @@ class ReviewAnswerAccepted(ValidationJobAccepted):
 class ValidationJobResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: int = Field(serialization_alias="job_id")
     job_type: Literal["verify_element", "review_memoir", "rebuild_memoir"]
     status: Literal["queued", "processing", "succeeded", "failed", "cancelled"]
     attempt_count: int

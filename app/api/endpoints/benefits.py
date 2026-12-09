@@ -17,33 +17,50 @@ from app.db.database import get_db
 from app.schemas.benefits import (
     BenefitActionView,
     BenefitEnterpriseView,
+    BenefitGrantStatusView,
     BenefitGrantView,
     BenefitInvitationSort,
     BenefitInvitationView,
     BenefitIssueView,
+    BenefitIssuedGrantView,
     BenefitNameSort,
     BenefitOrderSort,
     BenefitOrderView,
     BenefitPackageSort,
+    BenefitPackageView,
     BenefitPage,
     BenefitPlanGrouping,
     BenefitPlanSort,
-    BenefitPlansByEnterpriseView,
     BenefitPlanView,
+    BenefitPlansByEnterpriseView,
+    BenefitPurchaseContactsView,
+    BenefitPurchaseContractView,
+    BenefitPurchaseDetailView,
+    BenefitPurchasePrivateDetailView,
+    BenefitPurchasePrivateView,
     BenefitPurchaseSort,
+    BenefitPurchaseView,
     BenefitServiceSort,
+    BenefitServiceVersionView,
+    BenefitServiceView,
+    BenefitStaffRolesView,
     BenefitStaffSort,
+    BenefitStaffView,
+    BenefitVersionDocumentView,
     BenefitVersionSort,
     ClaimInput,
     ContactReplace,
     EnterpriseCreate,
+    EnterpriseMemberView,
     EnterprisePatch,
+    EnterpriseSummary,
     GrantStatus,
     GrantVoid,
     Id,
     IssueBatch,
     MemberCreate,
     MemberPatch,
+    MyEnterpriseView,
     OrderActionInput,
     OrderCancel,
     OrderCreate,
@@ -152,7 +169,7 @@ grants = BenefitGrantService()
 orders = BenefitOrderService()
 
 
-@ops.get("/enterprises")
+@ops.get("/enterprises", response_model=BenefitPage[EnterpriseSummary])
 def list_enterprises(
     ctx: Context,
     page: Page,
@@ -162,17 +179,17 @@ def list_enterprises(
     return catalog.enterprises(ctx, page.number, page.size, sort=sort)
 
 
-@ops.post("/enterprises", status_code=201)
+@ops.post("/enterprises", status_code=201, response_model=EnterpriseSummary)
 def create_enterprise(ctx: Context, body: EnterpriseCreate) -> dict:
     return catalog.write_enterprise(ctx, body)
 
 
-@ops.patch("/enterprises/{id}")
+@ops.patch("/enterprises/{id}", response_model=EnterpriseSummary)
 def patch_enterprise(ctx: Context, id: Id, body: EnterprisePatch) -> dict:
     return catalog.write_enterprise(ctx, body, id)
 
 
-@ops.get("/benefit-staff")
+@ops.get("/benefit-staff", response_model=BenefitPage[BenefitStaffView])
 def list_benefit_staff(
     ctx: Context,
     page: Page,
@@ -182,29 +199,29 @@ def list_benefit_staff(
     return catalog.staff(ctx, page.number, page.size, sort=sort)
 
 
-@ops.put("/benefit-staff/{user_id}")
+@ops.put("/benefit-staff/{user_id}", response_model=BenefitStaffRolesView)
 def replace_benefit_staff(ctx: Context, user_id: Id, body: StaffReplace) -> dict:
     return catalog.replace_staff(ctx, user_id, body)
 
 
-@ops.get("/benefit-services")
+@ops.get("/benefit-services", response_model=BenefitPage[BenefitServiceView])
 def list_benefit_services(
     ctx: Context, page: Page, paginate: CatalogPaginate = True, sort: BenefitServiceSort = "default"
 ) -> dict:
     return catalog.services(ctx, page.number, page.size, paginate_results=paginate, sort=sort)
 
 
-@ops.post("/benefit-services", status_code=201)
+@ops.post("/benefit-services", status_code=201, response_model=BenefitServiceView)
 def create_benefit_service(ctx: Context, body: ServiceCreate) -> dict:
     return catalog.write_service(ctx, body)
 
 
-@ops.patch("/benefit-services/{id}")
+@ops.patch("/benefit-services/{id}", response_model=BenefitServiceView)
 def patch_benefit_service(ctx: Context, id: Id, body: ServicePatch) -> dict:
     return catalog.write_service(ctx, body, id)
 
 
-@ops.get("/benefit-services/{id}/versions")
+@ops.get("/benefit-services/{id}/versions", response_model=BenefitPage[BenefitServiceVersionView])
 def list_benefit_service_versions(
     ctx: Context,
     id: Id,
@@ -215,61 +232,70 @@ def list_benefit_service_versions(
     return catalog.versions(ctx, id, page.number, page.size, paginate_results=paginate, sort=sort)
 
 
-@ops.post("/benefit-services/{id}/versions", status_code=201)
+@ops.post(
+    "/benefit-services/{id}/versions", status_code=201,
+    response_model=BenefitServiceVersionView,
+)
 def create_benefit_service_version(ctx: Context, id: Id, body: ServiceVersionInput) -> dict:
     return catalog.write_version(ctx, id, body)
 
 
-@ops.put("/benefit-services/{id}/versions/{version_id}")
+@ops.put("/benefit-services/{id}/versions/{version_id}", response_model=BenefitServiceVersionView)
 def replace_benefit_service_version(
     ctx: Context, id: Id, version_id: Id, body: ServiceVersionInput
 ) -> dict:
     return catalog.write_version(ctx, id, body, version_id)
 
 
-@ops.post("/benefit-services/{id}/versions/{version_id}/publish")
+@ops.post(
+    "/benefit-services/{id}/versions/{version_id}/publish",
+    response_model=BenefitServiceVersionView,
+)
 def publish_benefit_service_version(ctx: Context, id: Id, version_id: Id, storage: Storage) -> dict:
     return catalog.change_version_state(ctx, id, version_id, "published", storage)
 
 
-@ops.post("/benefit-services/{id}/versions/{version_id}/retire")
+@ops.post(
+    "/benefit-services/{id}/versions/{version_id}/retire",
+    response_model=BenefitServiceVersionView,
+)
 def retire_benefit_service_version(ctx: Context, id: Id, version_id: Id) -> dict:
     return catalog.change_version_state(ctx, id, version_id, "retired")
 
 
-@ops.get("/benefit-packages")
+@ops.get("/benefit-packages", response_model=BenefitPage[BenefitPackageView])
 def list_benefit_packages(
     ctx: Context, page: Page, paginate: CatalogPaginate = True, sort: BenefitPackageSort = "default"
 ) -> dict:
     return catalog.packages(ctx, page.number, page.size, paginate_results=paginate, sort=sort)
 
 
-@ops.get("/benefit-packages/{id}")
+@ops.get("/benefit-packages/{id}", response_model=BenefitPackageView)
 def read_benefit_package(ctx: Context, id: Id) -> dict:
     return catalog.packages(ctx, 1, 1, id)
 
 
-@ops.post("/benefit-packages", status_code=201)
+@ops.post("/benefit-packages", status_code=201, response_model=BenefitPackageView)
 def create_benefit_package(ctx: Context, body: PackageCreate) -> dict:
     return catalog.write_package(ctx, body)
 
 
-@ops.put("/benefit-packages/{id}")
+@ops.put("/benefit-packages/{id}", response_model=BenefitPackageView)
 def replace_benefit_package(ctx: Context, id: Id, body: PackageInput) -> dict:
     return catalog.write_package(ctx, body, id)
 
 
-@ops.post("/benefit-packages/{id}/publish")
+@ops.post("/benefit-packages/{id}/publish", response_model=BenefitPackageView)
 def publish_benefit_package(ctx: Context, id: Id) -> dict:
     return catalog.change_package_state(ctx, id, "published")
 
 
-@ops.post("/benefit-packages/{id}/retire")
+@ops.post("/benefit-packages/{id}/retire", response_model=BenefitPackageView)
 def retire_benefit_package(ctx: Context, id: Id) -> dict:
     return catalog.change_package_state(ctx, id, "retired")
 
 
-@ops.get("/benefit-purchases")
+@ops.get("/benefit-purchases", response_model=BenefitPage[BenefitPurchasePrivateView])
 def list_ops_benefit_purchases(
     ctx: Context,
     page: Page,
@@ -280,37 +306,37 @@ def list_ops_benefit_purchases(
     return catalog.purchases(ctx, page.number, page.size, status=status, sort=sort)
 
 
-@ops.post("/benefit-purchases", status_code=201)
+@ops.post("/benefit-purchases", status_code=201, response_model=BenefitPurchasePrivateView)
 def create_benefit_purchase(ctx: Context, body: PurchaseDraft) -> dict:
     return catalog.write_purchase(ctx, body)
 
 
-@ops.get("/benefit-purchases/{batch_id}")
+@ops.get("/benefit-purchases/{batch_id}", response_model=BenefitPurchasePrivateDetailView)
 def read_ops_benefit_purchase(ctx: Context, batch_id: Id) -> dict:
     return catalog.purchases(ctx, 1, 1, batch_id=batch_id)
 
 
-@ops.get("/benefit-purchases/{batch_id}/contract")
+@ops.get("/benefit-purchases/{batch_id}/contract", response_model=BenefitPurchaseContractView)
 def read_ops_benefit_purchase_contract(ctx: Context, batch_id: Id, storage: Storage) -> dict:
     return catalog.purchase_contract(ctx, batch_id, storage)
 
 
-@ops.patch("/benefit-purchases/{batch_id}")
+@ops.patch("/benefit-purchases/{batch_id}", response_model=BenefitPurchasePrivateView)
 def update_benefit_purchase_draft(ctx: Context, batch_id: Id, body: PurchaseDraft) -> dict:
     return catalog.write_purchase(ctx, body, batch_id)
 
 
-@ops.post("/benefit-purchases/{batch_id}/activate")
+@ops.post("/benefit-purchases/{batch_id}/activate", response_model=BenefitPurchasePrivateView)
 def activate_benefit_purchase(ctx: Context, batch_id: Id, body: PurchaseActivate) -> dict:
     return catalog.change_purchase_state(ctx, batch_id, "active", body.paid_at)
 
 
-@ops.post("/benefit-purchases/{batch_id}/close")
+@ops.post("/benefit-purchases/{batch_id}/close", response_model=BenefitPurchasePrivateView)
 def close_benefit_purchase(ctx: Context, batch_id: Id) -> dict:
     return catalog.change_purchase_state(ctx, batch_id, "closed")
 
 
-@consumer.get("/enterprises")
+@consumer.get("/enterprises", response_model=BenefitPage[MyEnterpriseView])
 def list_my_enterprises(
     ctx: Context,
     page: Page,
@@ -322,7 +348,7 @@ def list_my_enterprises(
     )
 
 
-@enterprise.get("/members")
+@enterprise.get("/members", response_model=BenefitPage[EnterpriseMemberView])
 def list_enterprise_members(
     ctx: Context,
     enterprise_id: Id,
@@ -333,19 +359,22 @@ def list_enterprise_members(
     return catalog.members(ctx, enterprise_id, page.number, page.size, sort=sort)
 
 
-@enterprise.post("/members", status_code=201)
+@enterprise.post("/members", status_code=201, response_model=EnterpriseMemberView)
 def create_enterprise_member(ctx: Context, enterprise_id: Id, body: MemberCreate) -> dict:
     return catalog.write_member(ctx, enterprise_id, body)
 
 
-@enterprise.patch("/members/{member_id}")
+@enterprise.patch("/members/{member_id}", response_model=EnterpriseMemberView)
 def update_enterprise_member(
     ctx: Context, enterprise_id: Id, member_id: Id, body: MemberPatch
 ) -> dict:
     return catalog.write_member(ctx, enterprise_id, body, member_id)
 
 
-@enterprise.get("/benefit-purchases")
+@enterprise.get(
+    "/benefit-purchases",
+    response_model=BenefitPage[BenefitPurchasePrivateView] | BenefitPage[BenefitPurchaseView],
+)
 def list_enterprise_benefit_purchases(
     ctx: Context,
     enterprise_id: Id,
@@ -357,19 +386,28 @@ def list_enterprise_benefit_purchases(
     return catalog.purchases(ctx, page.number, page.size, enterprise_id, status=status, sort=sort)
 
 
-@enterprise.get("/benefit-purchases/{batch_id}")
+@enterprise.get(
+    "/benefit-purchases/{batch_id}",
+    response_model=BenefitPurchasePrivateDetailView | BenefitPurchaseDetailView,
+)
 def read_enterprise_benefit_purchase(ctx: Context, enterprise_id: Id, batch_id: Id) -> dict:
     return catalog.purchases(ctx, 1, 1, enterprise_id, batch_id)
 
 
-@enterprise.get("/benefit-purchases/{batch_id}/contract")
+@enterprise.get(
+    "/benefit-purchases/{batch_id}/contract",
+    response_model=BenefitPurchaseContractView,
+)
 def read_enterprise_benefit_purchase_contract(
     ctx: Context, enterprise_id: Id, batch_id: Id, storage: Storage
 ) -> dict:
     return catalog.purchase_contract(ctx, batch_id, storage, enterprise_id)
 
 
-@enterprise.put("/benefit-purchases/{batch_id}/contacts")
+@enterprise.put(
+    "/benefit-purchases/{batch_id}/contacts",
+    response_model=BenefitPurchaseContactsView,
+)
 def set_benefit_purchase_contacts(
     ctx: Context, enterprise_id: Id, batch_id: Id, body: ContactReplace
 ) -> dict:
@@ -388,7 +426,10 @@ def issue_benefit_grants(
     return result
 
 
-@enterprise.get("/benefit-purchases/{batch_id}/grants")
+@enterprise.get(
+    "/benefit-purchases/{batch_id}/grants",
+    response_model=BenefitPage[BenefitIssuedGrantView],
+)
 def list_issued_benefit_grants(
     ctx: Context,
     enterprise_id: Id,
@@ -403,7 +444,7 @@ def list_issued_benefit_grants(
     )
 
 
-@enterprise.post("/benefit-grants/{grant_id}/void")
+@enterprise.post("/benefit-grants/{grant_id}/void", response_model=BenefitGrantStatusView)
 def void_benefit_grant(ctx: Context, enterprise_id: Id, grant_id: Id, body: GrantVoid) -> dict:
     return grants.void(ctx, enterprise_id, grant_id, body)
 
@@ -458,7 +499,10 @@ def read_my_benefit_grant(ctx: Context, grant_id: Id) -> dict:
     return grants.detail(ctx, grant_id)
 
 
-@consumer.get("/benefit-service-versions/{version_id}/documents/{document_type}")
+@consumer.get(
+    "/benefit-service-versions/{version_id}/documents/{document_type}",
+    response_model=BenefitVersionDocumentView,
+)
 def read_benefit_version_document(
     ctx: Context, version_id: Id, document_type: Literal["description", "terms"], storage: Storage
 ) -> dict:

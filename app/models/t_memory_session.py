@@ -15,6 +15,13 @@ from sqlalchemy import (
 
 from app.models.base import Base
 
+OTHER_SESSION_SCOPE = "session_kind = 'other' AND is_del = false"
+SESSION_KIND_RULE = (
+    "session_kind = 'regular' OR "
+    "(session_kind = 'other' AND topic_id IS NULL "
+    "AND visibility IS NOT NULL AND visibility = 'secret')"
+)
+
 
 class MemorySession(Base):
     __tablename__ = "t_memory_session"
@@ -23,6 +30,14 @@ class MemorySession(Base):
         CheckConstraint(
             "visibility IN ('public', 'private', 'secret')",
             name="ck_t_memory_session_visibility",
+        ),
+        CheckConstraint(SESSION_KIND_RULE, name="ck_t_memory_session_kind"),
+        Index(
+            "uq_t_memory_session_owner_other",
+            "owner_user_id",
+            unique=True,
+            postgresql_where=text(OTHER_SESSION_SCOPE),
+            sqlite_where=text(OTHER_SESSION_SCOPE),
         ),
         Index(
             "idx_t_memory_session_owner_last_material",
@@ -46,6 +61,10 @@ class MemorySession(Base):
         ForeignKey("t_topic.id", ondelete="SET NULL", name="fk_t_memory_session_topic"),
         nullable=True,
         comment="关联话题ID",
+    )
+    session_kind = Column(
+        String(10), nullable=False, server_default=text("'regular'"),
+        comment="会话类型，regular 为普通会话，other 为本人未分类录音",
     )
     title = Column(String(100), nullable=False, server_default=text("'未命名'"), comment="会话标题")
     # 空值保留已存在会话的兼容授权和处理方式。

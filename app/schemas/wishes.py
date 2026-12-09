@@ -52,13 +52,13 @@ class WishFulfilledView(BaseModel):
 
 
 class WishActorView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="user_id")
     display_name: str | None = None
     avatar_url: str | None = None
 
 
 class WishCardView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="wish_id")
     title: str | None
     summary: str | None
     strength: int
@@ -73,7 +73,7 @@ class WishCardView(BaseModel):
 
 
 class WishEvidenceView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="evidence_id")
     fragment_id: int
     session_id: int
     source_revision_id: int
@@ -135,7 +135,7 @@ class WishPhotoView(BaseModel):
 
 
 class AchievementView(BaseModel):
-    id: int
+    id: int = Field(serialization_alias="achievement_id")
     kind: AchievementKind
     title: str
     body: str
