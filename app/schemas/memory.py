@@ -224,7 +224,24 @@ class FragmentCreate(NarrationInput):
 
 
 class FragmentPatch(BaseModel):
-    transcript_edited: str | None
+    # [删除-旧] transcript_edited: str | None
+    # [修改] 允许分别提交标题和旧版转写字段，显式 null 表示清除。
+    transcript_edited: str | None = None
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)] | None = None
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def validate_title_line(cls, value):
+        # 在去除首尾空白前拒绝换行，避免把多行输入保存成有效标题。
+        if isinstance(value, str) and value and ("\x00" in value or value.splitlines() != [value]):
+            raise ValueError("录音标题须为单行且不能含 NUL 字符")
+        return value
+
+    @model_validator(mode="after")
+    def require_change(self):
+        if not self.model_fields_set:
+            raise ValueError("至少提供 title 或 transcript_edited")
+        return self
 
 
 class FragmentRawTranscriptUpdate(NarrationInput):
@@ -279,6 +296,7 @@ class FragmentResponse(BaseModel):
     id: int = Field(serialization_alias="fragment_id")
     session_id: int
     sequence_no: int
+    title: str | None = None
     contributor_id: int
     source_type: Literal["text", "audio", "video"]
     is_private: bool = False

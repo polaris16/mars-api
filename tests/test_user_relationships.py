@@ -26,6 +26,7 @@ from app.models import (
     MemorySessionMember,
     Topic,
     UserRelationship,
+    UserTopic,
 )
 from app.services import user_relationship_service
 from app.services.object_storage_service import get_object_storage_service
@@ -210,6 +211,7 @@ def client(monkeypatch) -> Generator[TestClient, None, None]:
                     MediaAsset,
                     FragmentAttachment,
                     Topic,
+                    UserTopic,
                     FamilyPromptPermission,
                     FamilyPrompt,
                     MemoryInterviewQuestion,

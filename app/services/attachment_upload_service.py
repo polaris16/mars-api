@@ -67,6 +67,7 @@ class AttachmentUploadService:
         *,
         story: bool = False,
         regional: bool = False,
+        expected_topic_id: int | None = None,
     ) -> dict:
         self._check_target(db, user, target_id, story=story)
         fragment_id = None if story else target_id
@@ -90,6 +91,7 @@ class AttachmentUploadService:
                     ask_about_attachment_duplicates=ask,
                     regional=regional,
                     preferred_region=getattr(body, "preferred_region", None),
+                    expected_topic_id=expected_topic_id,
                 )
             except HTTPException as exc:
                 db.rollback()
@@ -136,6 +138,7 @@ class AttachmentUploadService:
         *,
         story: bool = False,
         regional: bool = False,
+        expected_topic_id: int | None = None,
     ) -> dict:
         memory_id = self._check_target(db, user, target_id, story=story)
         fragment_id = None if story else target_id
@@ -165,6 +168,7 @@ class AttachmentUploadService:
                     upload_key,
                     verification_errors,
                     regional=regional,
+                    expected_topic_id=expected_topic_id,
                 )
                 # 确认结果独立提交，写入关联之前结束可能由素材读取开启的事务。
                 db.rollback()
@@ -178,6 +182,7 @@ class AttachmentUploadService:
                     ask=ask,
                     story=story,
                     regional=regional,
+                    expected_topic_id=expected_topic_id,
                 )
             except HTTPException as exc:
                 db.rollback()
@@ -199,6 +204,7 @@ class AttachmentUploadService:
         verification_errors: dict[tuple[int, str, str | None], HTTPException],
         *,
         regional: bool,
+        expected_topic_id: int | None,
     ) -> int:
         operation = self.memory._attachment_operation(
             db, memory_id, user_id, item.client_file_id, fragment_id=fragment_id
@@ -225,6 +231,7 @@ class AttachmentUploadService:
                 attachment_upload_key=upload_key,
                 regional_session_id=memory_id if regional else None,
                 upload_receipt_url=receipt,
+                expected_topic_id=expected_topic_id,
             )
         except HTTPException as exc:
             verification_errors[verification_key] = exc
@@ -254,6 +261,7 @@ class AttachmentUploadService:
         ask: bool,
         story: bool,
         regional: bool,
+        expected_topic_id: int | None,
     ) -> dict:
         with db.begin():
             memory, role = self.memory._attachment_target(
@@ -261,6 +269,7 @@ class AttachmentUploadService:
             )
             fragment_id = None if story else target_id
             contributor = self.memory._require_contribution(db, memory, user, role)
+            self.memory.require_upload_topic(memory, expected_topic_id)
             asset = self.memory._asset(db, user_id, asset_id, lock=True)
             if asset.purpose != "attachment" or asset.upload_status not in CONFIRMED_UPLOAD_STATES:
                 raise UploadItemError(404, "此素材不可用于该附件上传", code="asset_unavailable")

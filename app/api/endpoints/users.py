@@ -2,16 +2,20 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import CurrentUser
 from app.db.database import get_db
 from app.schemas.interest import InterestResponse, UserInterestsResponse, UserInterestsUpdateRequest
+from app.schemas.memory import PG_BIGINT_MAX
+from app.schemas.topic import TopicNotInterestedResponse
 from app.schemas.user import UserResponse
 from app.schemas.user_profile import UserProfileResponse, UserProfileUpdateRequest
 from app.services.interest_service import InterestService
 from app.services.user_service import UserService
+from app.services.user_topic_service import set_not_interested
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -74,3 +78,24 @@ def save_my_interests(
         interest_ids=[item.id for item in interests],
         interests=[service.to_response(item) for item in interests],
     )
+
+
+# [新增] 话题标记限定登录用户及具体话题。
+@router.put("/me/topics/{topic_id}/not-interested", summary="标记话题不感兴趣")
+def mark_topic_not_interested(
+    topic_id: Annotated[int, Path(gt=0, le=PG_BIGINT_MAX)],
+    current_user: CurrentUser,
+    session: Annotated[Session, Depends(get_db)],
+) -> TopicNotInterestedResponse:
+    timestamp = set_not_interested(session, inspect(current_user).identity[0], topic_id, marked=True)
+    return TopicNotInterestedResponse(topic_id=topic_id, not_interested_at=timestamp)
+
+
+@router.delete("/me/topics/{topic_id}/not-interested", summary="撤销话题不感兴趣标记")
+def clear_topic_not_interested(
+    topic_id: Annotated[int, Path(gt=0, le=PG_BIGINT_MAX)],
+    current_user: CurrentUser,
+    session: Annotated[Session, Depends(get_db)],
+) -> TopicNotInterestedResponse:
+    timestamp = set_not_interested(session, inspect(current_user).identity[0], topic_id, marked=False)
+    return TopicNotInterestedResponse(topic_id=topic_id, not_interested_at=timestamp)

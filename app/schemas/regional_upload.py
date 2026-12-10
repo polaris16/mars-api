@@ -189,6 +189,36 @@ class SessionMaterialCompleteResponse(BaseModel):
     ]
 
 
+# [新增] 统一入口将会话与话题放在批次顶层，文件项继续使用原契约。
+UploadScopeId = Annotated[int, Field(gt=0, le=PG_BIGINT_MAX)]
+
+
+class UnifiedMaterialUploadBatch(SessionMaterialUploadBatch):
+    session_id: UploadScopeId | None = None
+    topic_id: UploadScopeId | None = None
+
+    @model_validator(mode="after")
+    def validate_first_recording(self):
+        if self.session_id is None and (len(self.items) != 1 or self.items[0].purpose != "recording"):
+            raise ValueError("省略 session_id 时须提交一项原声录音")
+        return self
+
+
+class UnifiedMaterialCompleteBatch(SessionMaterialCompleteBatch):
+    session_id: UploadScopeId
+    topic_id: UploadScopeId | None = None
+
+
+class UnifiedMaterialUploadResponse(RegionalAttachmentUploadResponse):
+    session_id: int
+    topic_id: int | None
+
+
+class UnifiedMaterialCompleteResponse(SessionMaterialCompleteResponse):
+    session_id: int
+    topic_id: int | None
+
+
 # [新增] 自由录音从路径和登录身份确定用途及会话。
 class OtherRecordingUpload(RegionalSourceUpload):
     purpose: Literal["recording"] = "recording"
@@ -205,3 +235,25 @@ class OtherRecordingUploadBatch(SessionMaterialUploadBatch):
 
 class OtherRecordingCompleteBatch(SessionMaterialCompleteBatch):
     items: list[OtherRecordingComplete] = Field(min_length=1, max_length=9)
+
+
+# [新增] 新会话入口仅处理首段，后续素材通过会话接口上传。
+class FreeRecordingUploadBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[OtherRecordingUpload] = Field(min_length=1, max_length=1)
+    preferred_region: Region | None = None
+
+
+class FreeRecordingCompleteBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[OtherRecordingComplete] = Field(min_length=1, max_length=1)
+
+
+class FreeRecordingSaved(SessionSourceSaved):
+    session_id: int
+
+
+class FreeRecordingCompleteResponse(BaseModel):
+    items: list[Annotated[FreeRecordingSaved | AttachmentItemFailed, Field(discriminator="status")]]

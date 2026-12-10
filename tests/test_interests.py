@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.database import get_db
 from app.main import app
+from app.models import Base, Topic, TopicInterest, UserTopic
 
 
 @pytest.fixture
@@ -80,6 +81,9 @@ def client() -> Generator[TestClient, None, None]:
                    (3, 'disabled', '停用项', 0, 30, 0),
                    (4, 'deleted', '已删除项', 1, 40, 1)
         """)
+        )
+        Base.metadata.create_all(
+            connection, tables=[Topic.__table__, TopicInterest.__table__, UserTopic.__table__],
         )
 
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

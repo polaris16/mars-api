@@ -3,16 +3,17 @@
 from datetime import timedelta
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import update
 
-from app.models import AIProcessingJob, Topic
+from app.models import AIProcessingJob, Topic, UserTopic
 from app.services.memory_interview_service import GENERATE, SUMMARIZE, now
 from app.services.memory_interview_worker import MemoryInterviewWorker
 from app.services.memory_pipeline import MemoryPipelineService
 from test_family_prompts import BASE, PERMISSIONS, send_prompt
 from test_memory_extraction import OWNER, VIEWER, SESSION, _store_mock_audio, extraction_api, save_text
 from test_recording_privacy import save_recording, upload_recording
-from test_regional_uploads import configure
+from test_regional_uploads import configure, upload_body
 from test_user_relationships import confirm_relationship
 
 QUESTIONS = "/api/users/me/memory-interview-questions"
@@ -169,7 +170,8 @@ def test_timeout_retry_no_question_and_deleted_source(extraction_api, monkeypatc
     assert response["status"] == "superseded" and response["references"] == []
 
 
-def test_family_completion_registers_once_and_answer_remains_private(extraction_api, monkeypatch):
+@pytest.mark.parametrize("unified", [False, True])
+def test_family_completion_registers_once_and_answer_remains_private(extraction_api, monkeypatch, unified):
     client, factory = extraction_api
     settings = enable(client, monkeypatch)
     configure(monkeypatch)
@@ -200,8 +202,21 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     url = f"{QUESTIONS}/{question_id}"
     follow_up, = client.get(catalog_url + "&source=ai_follow_up", headers=OWNER).json()["items"]
     assert follow_up["interview_question_id"] == question_id
+    with factory() as db:
+        association = db.get(UserTopic, (1, follow_up["topic_id"]))
+        assert association is not None and association.selected_at is None
+    flag = f"/api/users/me/topics/{follow_up['topic_id']}/not-interested"
+    home_path = "/api/topics/recommended?mode=home&source=ai_follow_up"
+    home_card, = client.get(home_path, headers=OWNER).json()["items"]
+    assert home_card["topic_id"] == follow_up["topic_id"] and home_card["topic_status"] == "pending"
+    assert home_card["can_record"] and home_card["session_id"] is None
+    assert client.put(flag, headers=VIEWER).status_code == 404
+    assert client.put(flag, headers=OWNER).json()["not_interested_at"]
+    assert client.get(home_path, headers=OWNER).json()["total"] == 0
     question = client.get(url, headers=OWNER).json()
     assert question["interview_question_id"] == question_id and "id" not in question
+    assert question["status"] == "pending"
+    assert client.delete(flag, headers=OWNER).json()["not_interested_at"] is None
     with factory.begin() as db:
         db.add(Topic(code="catalog-schema-test", title="故乡", summary="", prompt="说说您的故乡",
                      icon_key="mic", category="test"))
@@ -214,8 +229,18 @@ def test_family_completion_registers_once_and_answer_remains_private(extraction_
     assert client.get(f"/api/topics/{follow_up['topic_id']}", headers=OWNER).json()["media"] == []
     start = f"/api/topics/{follow_up['topic_id']}/start-recording"
     assert client.post(start, headers=VIEWER).status_code == 404
-    started = client.post(start, headers=OWNER)
-    assert started.status_code == 201, started.text
+    # [新增] AI 话题首段申请也会进入原访谈会话，访客无法代录。
+    if unified:
+        upload_url = "/api/v2/recording-sessions/material-uploads/batch"
+        recording = upload_body("answer.wav", "audio", "audio/wav", b"RIFF\x00\x00\x00\x00WAVE")
+        request = {"topic_id": follow_up["topic_id"], "items": [{**recording, "purpose": "recording"}]}
+        assert client.post(upload_url, headers=VIEWER, json=request).status_code == 404
+        started = client.post(upload_url, headers=OWNER, json=request)
+        assert started.status_code == 200, started.text
+        assert started.json()["items"][0]["status"] == "upload_required"
+    else:
+        started = client.post(start, headers=OWNER)
+        assert started.status_code == 201, started.text
     answer = started.json()["session_id"]
     resumed = client.post(start, headers=OWNER)
     assert resumed.status_code == 200 and resumed.json() == {"session_id": answer}

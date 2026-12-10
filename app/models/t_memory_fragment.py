@@ -45,6 +45,11 @@ class MemoryFragment(Base):
         CheckConstraint(
             "source_type IN ('text', 'audio', 'video')", name="ck_t_memory_fragment_source_type"
         ),
+        # [新增] 独立标题仅适用于录音，历史未命名片段保留空值。
+        CheckConstraint(
+            "title IS NULL OR (source_type = 'audio' AND length(btrim(title)) > 0)",
+            name="ck_t_memory_fragment_audio_title",
+        ),
         CheckConstraint(
             "source_type <> 'text' OR (content_text IS NOT NULL AND length(btrim(content_text)) > 0) OR source_asset_id IS NOT NULL",
             name="ck_t_memory_fragment_text_has_content",
@@ -62,6 +67,7 @@ class MemoryFragment(Base):
         comment="所属记忆会话 ID",
     )
     sequence_no = Column(Integer, nullable=False, comment="会话内片段顺序")
+    title = Column(String(100), nullable=True, comment="用户为单段录音设置的标题")
     # 素材片段改为区分来源类型、提供者、文件对象和直接文本。
     contributor_id = Column(
         BigInteger,

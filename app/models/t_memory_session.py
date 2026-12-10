@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     PrimaryKeyConstraint,
     String,
+    Uuid,
     text,
 )
 
@@ -19,6 +20,13 @@ OTHER_SESSION_SCOPE = "session_kind = 'other' AND is_del = false"
 SESSION_KIND_RULE = (
     "session_kind = 'regular' OR "
     "(session_kind = 'other' AND topic_id IS NULL "
+    "AND visibility IS NOT NULL AND visibility = 'secret')"
+)
+# [新增] 首段请求键即使在软删除后也保留，避免重试复活已删除的会话。
+FREE_RECORDING_KEY_PRESENT = "free_recording_client_file_id IS NOT NULL"
+FREE_RECORDING_SCOPE = (
+    "free_recording_client_file_id IS NULL OR "
+    "(session_kind = 'regular' AND topic_id IS NULL "
     "AND visibility IS NOT NULL AND visibility = 'secret')"
 )
 
@@ -32,6 +40,15 @@ class MemorySession(Base):
             name="ck_t_memory_session_visibility",
         ),
         CheckConstraint(SESSION_KIND_RULE, name="ck_t_memory_session_kind"),
+        CheckConstraint(FREE_RECORDING_SCOPE, name="ck_t_memory_session_free_recording"),
+        Index(
+            "uq_t_memory_session_owner_free_recording",
+            "owner_user_id",
+            "free_recording_client_file_id",
+            unique=True,
+            postgresql_where=text(FREE_RECORDING_KEY_PRESENT),
+            sqlite_where=text(FREE_RECORDING_KEY_PRESENT),
+        ),
         Index(
             "uq_t_memory_session_owner_other",
             "owner_user_id",
@@ -66,6 +83,7 @@ class MemorySession(Base):
         String(10), nullable=False, server_default=text("'regular'"),
         comment="会话类型，regular 为普通会话，other 为本人未分类录音",
     )
+    free_recording_client_file_id = Column(Uuid, comment="自由录音首段的客户端文件ID")
     title = Column(String(100), nullable=False, server_default=text("'未命名'"), comment="会话标题")
     # 空值保留已存在会话的兼容授权和处理方式。
     visibility = Column(String(10), comment="记忆可见性，空值表示存量会话")

@@ -88,6 +88,8 @@ def test_benefit_migration_adds_only_new_tables_and_integrity_checks():
             # 历史迁移保留原始注释，青年伙伴迁移单独验证新说明。
             original_comments = {
                 ("t_benefit_order_event", "action"): "创建、确认预约、改约、开始、核销、取消或失败",
+                # 图标 URL 的长度和注释后来由 20261207_02 更新。
+                ("t_benefit_package_item", "icon_key"): "权益卡片图标映射标识",
                 (
                     "t_benefit_staff",
                     "role",

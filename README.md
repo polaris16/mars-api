@@ -4,6 +4,8 @@
 
 下文目录图展示初始工程的核心结构。当前业务、接口和模型见 [系统设计](SYSTEM_DESIGN.md)，工程约定见 [项目总纲](PROJECT_OVERVIEW.md) 和 [编码规约](CODING_GUIDELINES.md)。
 
+App 接入可从 [端到端业务流程](SYSTEM_DESIGN.md#端到端业务流程) 开始。首页查 [首次引导与首页调用顺序](SYSTEM_DESIGN.md#首次引导与首页调用顺序)，录音及附件查 [统一素材上传](SYSTEM_DESIGN.md#按会话或话题统一申请素材上传)。
+
 ## 目录结构
 
 ```text

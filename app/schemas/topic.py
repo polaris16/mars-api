@@ -13,7 +13,7 @@ from app.schemas.regional_upload import (
     Region, RegionalSourceComplete, RegionalSourceResponse, RegionalSourceUpload, UploadReceipt,
 )
 
-TopicMode = Literal["recommended", "catalog"]
+TopicMode = Literal["recommended", "catalog", "home"]
 TopicSource = Literal["all", "system", "family_prompt", "ai_follow_up"]
 TopicKind = Literal["system_popular", "system_personal", "family_prompt", "ai_follow_up"]
 
@@ -50,6 +50,12 @@ class TopicCardResponse(BaseModel):
     interview_question_id: int | None = None
 
 
+# [新增] 当前用户对一个具体话题的标记。
+class TopicNotInterestedResponse(BaseModel):
+    topic_id: int
+    not_interested_at: datetime | None
+
+
 class TopicRecommendationResponse(BaseModel):
     """推荐话题分页结果。"""
 
@@ -57,6 +63,28 @@ class TopicRecommendationResponse(BaseModel):
     page: int
     page_size: int
     total: int
+
+
+class TopicHomeMedia(BaseModel):
+    media_type: Literal["image", "video"]
+    url: str | None
+    url_expires_at: datetime | None
+    preview_url: str | None
+    preview_url_expires_at: datetime | None
+
+
+class TopicHomeCard(TopicCardResponse):
+    home_group: Literal["recorded", "pending", "interest", "popular"]
+    last_recorded_at: datetime | None
+    from_user_id: int | None
+    from_user_name: str | None
+    topic_status: str | None
+    can_record: bool
+    media: TopicHomeMedia | None
+
+
+class TopicHomeResponse(TopicRecommendationResponse):
+    items: list[TopicHomeCard]
 
 
 class TopicMediaView(BaseModel):

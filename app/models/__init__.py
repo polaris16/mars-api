@@ -23,6 +23,7 @@ from app.models.t_user import User
 from app.models.t_topic import Topic
 from app.models.t_topic_interest import TopicInterest
 from app.models.t_topic_participant import TopicParticipant
+from app.models.t_user_topic import UserTopic
 from app.models.t_user_interest import UserInterest
 from app.models.t_user_relationship import UserRelationship
 from app.models.t_ai_processing_job import AIProcessingJob
@@ -105,6 +106,7 @@ __all__ = [
     "Topic",
     "TopicInterest",
     "TopicParticipant",
+    "UserTopic",
     "MemorySession",
     "MemorySessionMember",
     "MemoryContributor",

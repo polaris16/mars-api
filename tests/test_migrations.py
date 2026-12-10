@@ -13,6 +13,57 @@ from sqlalchemy import Column, Integer, MetaData, Table, create_engine, inspect
 from app.models import Base
 
 
+def test_display_icon_revision_expands_the_original_icon_columns():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261207_01:20261207_02", sql=True)
+    sql = output.getvalue()
+    for name in ("t_topic", "t_benefit_package_item"):
+        column = Base.metadata.tables[name].c.icon_key
+        assert f"ALTER TABLE {name} ALTER COLUMN icon_key TYPE VARCHAR({column.type.length})" in sql
+        assert f"COMMENT ON COLUMN {name}.icon_key IS '{column.comment}'" in sql
+
+
+def test_recording_title_migration_keeps_existing_rows_unnamed():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261210_02:20261210_03", sql=True)
+    sql = output.getvalue()
+    column = Base.metadata.tables["t_memory_fragment"].c.title
+    assert "ALTER TABLE t_memory_fragment ADD COLUMN title VARCHAR(100);" in sql
+    assert f"COMMENT ON COLUMN t_memory_fragment.title IS '{column.comment}'" in sql
+    assert "CHECK (title IS NULL OR (source_type = 'audio' AND length(btrim(title)) > 0))" in sql
+    assert "UPDATE t_memory_fragment" not in sql
+    output.seek(0)
+    output.truncate(0)
+    command.downgrade(config, "20261210_03:20261210_02", sql=True)
+    sql = output.getvalue()
+    assert sql.index("DROP CONSTRAINT ck_t_memory_fragment_audio_title") < sql.index("DROP COLUMN title")
+
+
+def test_user_topic_migration_backfills_associations_and_preserves_source_tables():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261210_01:20261210_02", sql=True)
+    sql = output.getvalue()
+    table = Base.metadata.tables["t_user_topic"]
+    assert "CREATE TABLE t_user_topic" in sql
+    for column in table.columns:
+        assert column.comment and f"COMMENT ON COLUMN t_user_topic.{column.name} IS '{column.comment}'" in sql
+    for constraint in table.constraints:
+        assert constraint.name in sql
+    assert "MIN(c.selected_at)" in sql
+    assert "ON CONFLICT (user_id, topic_id) DO NOTHING" in sql
+    assert "FROM t_family_prompt" in sql and "FROM t_memory_interview_question" in sql
+    output.seek(0)
+    output.truncate(0)
+    command.downgrade(config, "20261210_02:20261210_01", sql=True)
+    assert re.findall(r"DROP TABLE ([\w_]+)", output.getvalue()) == ["t_user_topic"]
+
+
 def test_media_origin_url_revision_adds_stable_location_without_backfill():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     output = StringIO()
@@ -76,6 +127,9 @@ def test_memory_interview_revision_generates_postgresql_sql():
     for name in ("t_memory_interview_question", "t_memory_interview_reference"):
         assert f"CREATE TABLE {name}" in sql
         for column in Base.metadata.tables[name].columns:
+            # 统一话题外键由 20261207_01 添加，旧迁移只校验当时存在的字段。
+            if name == "t_memory_interview_question" and column.name == "topic_id":
+                continue
             assert column.comment and f"COMMENT ON COLUMN {name}.{column.name}" in sql
     assert "CREATE UNIQUE INDEX uq_interview_question_open" in sql
     output.truncate(0)

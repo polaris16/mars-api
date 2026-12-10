@@ -17,7 +17,7 @@ from app.schemas.memory import (
 )
 from app.schemas.regional_upload import RegionalSourceResponse
 from app.schemas.topic import (
-    TopicCompleteBatch, TopicCompleteBatchView, TopicDetail, TopicMediaListView, TopicMediaReplace,
+    TopicCompleteBatch, TopicCompleteBatchView, TopicDetail, TopicHomeResponse, TopicMediaListView, TopicMediaReplace,
     TopicMode, TopicRecommendationResponse, TopicRecommendationSort, TopicRecordingView, TopicSource,
     TopicRecordingComplete, TopicRecordingUpload, TopicUploadBatch, TopicUploadBatchView,
 )
@@ -42,7 +42,9 @@ Extraction = Annotated[MemoryExtractionService, Depends(get_memory_extraction_se
 
 
 # 登录用户按兴趣获取分页话题；每页最多 20 条。
-@router.get("/recommended", response_model=TopicRecommendationResponse, summary="获取推荐话题")
+@router.get(
+    "/recommended", response_model=TopicHomeResponse | TopicRecommendationResponse, summary="获取推荐话题",
+)
 def get_recommended_topics(
     request: Request,
     response: Response,
@@ -57,15 +59,22 @@ def get_recommended_topics(
     ] = "default",
     mode: TopicMode = "recommended",
     source: TopicSource | None = None,
-) -> TopicRecommendationResponse:
+) -> TopicHomeResponse | TopicRecommendationResponse:
     response.headers["Cache-Control"] = "no-store"
+    if mode == "home":
+        if not paginate or sort != "default":
+            raise HTTPException(422, "首页模式仅支持 paginate=true 和 sort=default")
+        return service.get_home(
+            session, inspect(current_user).identity[0], source or "all", page, page_size,
+            get_storage=lambda: get_object_storage_service(request),
+        )
     if mode == "catalog":
         return service.get_catalog(
             session, inspect(current_user).identity[0], source or "all", page, page_size,
             paginate=paginate, sort=sort, get_storage=lambda: get_object_storage_service(request),
         )
     if source is not None:
-        raise HTTPException(422, "source 仅用于话题清单模式")
+        raise HTTPException(422, "source 仅用于话题清单和首页模式")
     return service.get_recommended_topics(
         session, current_user, page, page_size, paginate=paginate, sort=sort
     )

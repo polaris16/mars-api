@@ -15,17 +15,20 @@ from app.core.config import get_settings
 from app.db.database import get_db
 from app.main import create_app
 from app.models import (
+    FamilyPrompt,
     FragmentAttachment,
     InterestDomain,
     MediaAsset,
     MemoryContributor,
     MemoryFragment,
+    MemoryInterviewQuestion,
     MemorySession,
     Topic,
     TopicInterest,
     TopicParticipant,
     User,
     UserInterest,
+    UserTopic,
 )
 from app.schemas.memory import FragmentCreate, SessionCreate, UploadCompleteRequest
 from app.services.memory_service import MemoryService
@@ -55,6 +58,9 @@ def sessions(tmp_path, monkeypatch):
         TopicInterest,
         InterestDomain,
         UserInterest,
+        UserTopic,
+        FamilyPrompt,
+        MemoryInterviewQuestion,
     )
     MemorySession.metadata.create_all(engine, tables=[model.__table__ for model in tables])
     factory = sessionmaker(engine, autoflush=False, expire_on_commit=False)

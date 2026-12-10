@@ -28,6 +28,7 @@ from app.services import memory_interview_service as interviews
 # [删除-旧] from app.services.memory_service import CONFIRMED_UPLOAD_STATES, MemoryService, UploadItemError
 from app.services.memory_service import MemoryService
 from app.services.topic_service import create_private_topic
+from app.services.user_topic_service import register_topic
 from app.services.upload_verification import (
     CONFIRMED_UPLOAD_STATES,
     UploadItemError,
@@ -482,6 +483,8 @@ def send_prompt(db, actor, prompt_id):
             _stamp(topic, actor, row.sent_at)
         elif row.status != "sent":
             raise _problem(409, "family_prompt_state_conflict", "点题已撤回")
+        # [新增] 成功送达才登记给接收者，重发保留已设置的标记。
+        register_topic(db, row.recipient_user_id, row.topic_id, actor=actor)
         return _card(db, row, actor)
 
 

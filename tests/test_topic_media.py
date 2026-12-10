@@ -10,15 +10,62 @@ import pytest
 from PIL import Image
 
 from app.core.config import get_settings
+from app.models import Topic, UserTopic
 from app.services import topic_thumbnails
 from app.services.object_storage_service import ObjectStorageService
 from test_attachment_batch_upload import PNG, client, login, memory_api
 from test_family_prompts import BASE, PERMISSIONS
+from test_memory_extraction import OWNER, VIEWER, extraction_api
 from test_regional_uploads import STS_TARGET, configure, put, upload_body
 from test_user_relationships import RELATIONSHIPS, confirm_relationship
 
 
 TOPICS = "/api/topics"
+
+
+# [新增] 验证标记只作用于本人推荐，建会话和撤销不会清除已有推荐字段。
+def test_system_topic_mark_preserves_topic_and_selection(extraction_api):
+    client, factory = extraction_api
+    with factory.begin() as db:
+        topic = Topic(
+            code="system-user-topic", title="童年的家", icon_key="mic", summary="",
+            prompt="说说童年的家", category="生活", is_general=True,
+        )
+        db.add(topic)
+        db.flush()
+        topic_id = topic.id
+    path = f"/api/users/me/topics/{topic_id}/not-interested"
+    assert client.put(path).status_code == 401
+    assert client.delete(path, headers=OWNER).json() == {
+        "topic_id": topic_id, "not_interested_at": None,
+    }
+    with factory() as db:
+        assert db.get(UserTopic, (1, topic_id)) is None
+
+    marked = client.put(path, headers=OWNER)
+    assert marked.status_code == 200 and marked.json()["not_interested_at"], marked.text
+    assert client.put(path, headers=OWNER).json() == marked.json()
+    rec = f"{TOPICS}/recommended"
+    assert client.get(rec, headers=OWNER).json()["total"] == 0
+    assert client.get(rec, headers=VIEWER).json()["total"] == 1
+    assert client.get(rec + "?mode=catalog", headers=OWNER).json()["total"] == 1
+    assert client.get(f"{TOPICS}/{topic_id}", headers=OWNER).status_code == 200
+
+    response = client.post(f"{TOPICS}/{topic_id}/start-recording", headers=OWNER)
+    assert response.status_code == 201, response.text
+    with factory.begin() as db:
+        row = db.get(UserTopic, (1, topic_id))
+        assert row is not None and row.selected_at is not None and row.not_interested_at is not None
+        selected_at = row.selected_at
+        row.recommended_at = selected_at
+        row.recommendation_rank = 1
+        row.recommendation_source = "general"
+    assert client.delete(path, headers=OWNER).json() == {"topic_id": topic_id, "not_interested_at": None}
+    assert client.get(rec, headers=OWNER).json()["total"] == 1
+    with factory() as db:
+        row = db.get(UserTopic, (1, topic_id))
+        assert row.selected_at == selected_at and row.recommendation_rank == 1
+        assert row.recommendation_source == "general" and row.not_interested_at is None
 
 
 def test_family_topic_media_batch_and_catalog(memory_api, monkeypatch):

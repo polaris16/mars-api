@@ -12,10 +12,13 @@ from app.core.config import get_settings
 from app.core.display_icons import resolve_display_icon
 from app.models import (
     FamilyPrompt, FamilyPromptPermission, InterestDomain, MediaAsset, MemoryInterviewQuestion,
-    MemorySession, Topic, TopicInterest, TopicParticipant, User, UserInterest,
+    MemoryFragment, MemorySession, Topic, TopicInterest, TopicParticipant, User, UserInterest, UserTopic,
 )
 from app.schemas.topic import (
     TopicCardResponse,
+    TopicHomeCard,
+    TopicHomeMedia,
+    TopicHomeResponse,
     TopicRecommendationResponse,
     TopicRecommendationSort,
 )
@@ -109,12 +112,7 @@ class TopicService:
     ) -> TopicRecommendationResponse:
         """分页读取兴趣匹配话题及通用话题，兴趣话题优先展示。"""
         interest_match = or_(self._interest_match(user.id), Topic.source_kind == "system_personal")
-        available_topic_filter = (
-            system_topics(user.id),
-            Topic.is_enabled.is_(True),
-            Topic.is_del.is_(False),
-            or_(interest_match, Topic.is_general.is_(True)),
-        )
+        available_topic_filter = self._system_recommendation_filters(user.id, interest_match)
 
         # [删除-旧] total = session.scalar(select(func.count(Topic.id)).where(*available_topic_filter)) or 0
 
@@ -154,6 +152,31 @@ class TopicService:
             page_size=page_size,
             total=total,
         )
+
+    @staticmethod
+    def _system_recommendation_filters(actor, interest_match):
+        marked = exists().where(
+            UserTopic.user_id == actor, UserTopic.topic_id == Topic.id,
+            UserTopic.is_del.is_(False), UserTopic.not_interested_at.is_not(None),
+        )
+        return (
+            system_topics(actor), Topic.is_enabled.is_(True), Topic.is_del.is_(False),
+            or_(interest_match, Topic.is_general.is_(True)), ~marked,
+        )
+
+    # [新增] 保存名单时复用系统推荐的兴趣和可见性条件。
+    def recommendation_candidates(self, db, actor):
+        interest = or_(self._interest_match(actor), Topic.source_kind == "system_personal")
+        return db.execute(
+            select(Topic.id, interest.label("matches_interest"))
+            .where(*self._system_recommendation_filters(actor, interest))
+            .order_by(
+                interest.desc(),
+                case((Topic.source_kind == "system_personal", 0), else_=1),
+                case((~interest, Topic.participant_count), else_=0).desc(),
+                Topic.sort_order, Topic.id,
+            )
+        ).all()
 
     @staticmethod
     def card(topic, recommendation_source=None, prompt_id=None, question_id=None, *, cover=None,
@@ -290,9 +313,6 @@ class TopicService:
         return [assets[asset_id] for asset_id in ids if asset_id in assets]
 
     def get_catalog(self, db, actor, source, page, size, *, paginate, sort, get_storage):
-        # 延迟初始化存储，让无封面的清单仍可独立读取。
-        from app.services.memory_service import MemoryService
-
         query = self.visible_query(actor, catalog=True)
         if source == "system":
             query = query.where(system_topics(actor))
@@ -310,8 +330,24 @@ class TopicService:
             db, query.order_by(order, Topic.id.desc()), page, size,
             paginate_results=paginate, scalar=False,
         )
+        covers = self._page_covers(db, [row[0] for row in rows], get_storage)
+        cards = []
+        for topic, prompt_id, question_id, _ in rows:
+            media = covers.get(topic.id)
+            cards.append(self.card(
+                topic, None, prompt_id, question_id,
+                cover=(media.url, media.url_expires_at) if media else None,
+                preview=(media.preview_url, media.preview_url_expires_at) if media else None,
+            ))
+        self.set_session_ids(db, actor, cards)
+        return TopicRecommendationResponse(items=cards, page=page, page_size=size, total=total)
+
+    def _page_covers(self, db, topics, get_storage):
+        # 延迟初始化存储，让无封面的清单仍可独立读取。
+        from app.services.memory_service import MemoryService
+
         family_asset_ids = {
-            asset_id for topic, _, _, _ in rows if topic.source_kind == "family_prompt"
+            asset_id for topic in topics if topic.source_kind == "family_prompt"
             for asset_id in (topic.media_asset_ids or [])
         }
         # [修改] 只为当页话题批量查找封面候选，按媒体数组顺序选取原件。
@@ -320,19 +356,118 @@ class TopicService:
             if family_asset_ids else {}
         )
         storage = get_storage() if assets else None
-        cards = []
-        for topic, prompt_id, question_id, _ in rows:
+        covers = {}
+        for topic in topics:
             asset = self._first_visual_asset(topic, assets)
-            cover = None
             if asset is not None:
                 view = MemoryService._asset_response(asset, storage)
-                cover = (view.download_url, view.url_expires_at)
-            cards.append(self.card(
-                topic, None, prompt_id, question_id, cover=cover,
-                preview=self._image_preview(asset, storage),
+                preview_url, preview_expires = self._image_preview(asset, storage) or (None, None)
+                covers[topic.id] = TopicHomeMedia(
+                    media_type=asset.media_type, url=view.download_url, url_expires_at=view.url_expires_at,
+                    preview_url=preview_url, preview_url_expires_at=preview_expires,
+                )
+        return covers
+
+    def _home_candidates(self, actor, source):
+        prompt, question = FamilyPrompt, MemoryInterviewQuestion
+        query = self.visible_query(actor).where(
+            or_(Topic.source_kind != "family_prompt", prompt.recipient_user_id == actor),
+        )
+        if source == "system":
+            query = query.where(system_topics(actor))
+        elif source != "all":
+            query = query.where(Topic.source_kind == source)
+        return query.join(UserTopic, and_(
+            UserTopic.topic_id == Topic.id, UserTopic.user_id == actor,
+        )).where(
+            UserTopic.is_del.is_(False), UserTopic.not_interested_at.is_(None),
+        ).with_only_columns(
+            Topic.id.label("topic_id"), Topic.source_kind, prompt.id.label("prompt_id"),
+            question.id.label("question_id"), prompt.sender_user_id,
+            prompt.started_at, prompt.first_recorded_at, prompt.completed_at,
+            question.status.label("question_status"), UserTopic.recommendation_rank,
+            UserTopic.recommendation_source,
+            func.coalesce(prompt.sent_at, Topic.created_at).label("release_time"),
+            func.coalesce(prompt.memory_session_id, question.answer_session_id).label("linked_session_id"),
+        ).cte("home_candidates")
+
+    def get_home(self, db, actor, source, page, size, *, get_storage):
+        """按用户已登记的话题分页，只为当页读取发题人和封面。"""
+        from app.services.family_prompt_service import _state as family_recording_state
+        from app.services.memory_interview_service import OPEN
+
+        candidates = self._home_candidates(actor, source)
+        memory, fragment = MemorySession, MemoryFragment
+        recordings = select(
+            memory.topic_id, memory.id.label("session_id"), fragment.recorded_at,
+            func.row_number().over(
+                partition_by=memory.topic_id,
+                order_by=(fragment.recorded_at.desc(), memory.id.desc(), fragment.id.desc()),
+            ).label("position"),
+        ).select_from(candidates).join(memory, and_(
+            memory.topic_id == candidates.c.topic_id, memory.owner_user_id == actor,
+            memory.is_del.is_(False),
+            or_(
+                candidates.c.source_kind.in_(("system_popular", "system_personal")),
+                candidates.c.linked_session_id == memory.id,
+            ),
+        )).join(fragment, and_(
+            fragment.session_id == memory.id, fragment.is_del.is_(False),
+            fragment.source_type == "audio", fragment.source_asset_id.is_not(None),
+        )).subquery()
+        pending = or_(
+            and_(candidates.c.prompt_id.is_not(None), candidates.c.completed_at.is_(None)),
+            candidates.c.question_status.in_(OPEN),
+        )
+        group = case(
+            (recordings.c.session_id.is_not(None), 0), (pending, 1),
+            (candidates.c.recommendation_source == "interest", 2), else_=3,
+        )
+        query = (
+            select(Topic, candidates, recordings.c.session_id, recordings.c.recorded_at, group.label("home_rank"))
+            .select_from(candidates)
+            .join(Topic, Topic.id == candidates.c.topic_id)
+            .outerjoin(recordings, and_(
+                recordings.c.topic_id == candidates.c.topic_id, recordings.c.position == 1,
             ))
-        self.set_session_ids(db, actor, cards)
-        return TopicRecommendationResponse(items=cards, page=page, page_size=size, total=total)
+            .where(or_(recordings.c.session_id.is_not(None), pending, candidates.c.recommendation_rank.is_not(None)))
+            .order_by(
+                group, recordings.c.recorded_at.desc().nulls_last(),
+                case((group == 1, candidates.c.release_time)).desc().nulls_last(),
+                case((group.in_((2, 3)), candidates.c.recommendation_rank)).asc().nulls_last(),
+                Topic.id,
+            )
+        )
+        rows, page, size, total = select_page(db, query, page, size, paginate_results=True, scalar=False)
+        covers = self._page_covers(db, [row[0] for row in rows], get_storage)
+        senders = {row.sender_user_id for row in rows if row.sender_user_id is not None}
+        names = dict(db.execute(
+            select(User.id, User.display_name).where(User.id.in_(senders), User.is_del.is_(False))
+        ).all()) if senders else {}
+        cards = []
+        for row in rows:
+            topic = row[0]
+            media = covers.get(topic.id)
+            base = self.card(
+                topic, row.recommendation_source, row.prompt_id, row.question_id,
+                cover=(media.url, media.url_expires_at) if media else None,
+                preview=(media.preview_url, media.preview_url_expires_at) if media else None,
+            )
+            cards.append(TopicHomeCard(
+                **base.model_dump(exclude={"session_id"}),
+                session_id=row.session_id,
+                home_group=("recorded", "pending", "interest", "popular")[row.home_rank],
+                last_recorded_at=row.recorded_at,
+                from_user_id=row.sender_user_id, from_user_name=names.get(row.sender_user_id),
+                topic_status=family_recording_state(row) if row.prompt_id else row.question_status,
+                can_record=row.question_status is None or row.question_status in OPEN,
+                media=media,
+            ))
+        self.set_session_ids(db, actor, [card for card in cards if card.session_id is None])
+        for card, row in zip(cards, rows, strict=True):
+            if card.session_id is None and (row.linked_session_id is not None or row.started_at is not None):
+                card.can_record = False
+        return TopicHomeResponse(items=cards, page=page, page_size=size, total=total)
 
     def detail(self, db, actor, topic_id, storage):
         topic, prompt_id, question_id, _ = self._visible_row(db, actor, topic_id)

@@ -16,6 +16,7 @@ from app.services.memory_validation_queue import lock_owner
 from app.services.memory_versions import decode_paragraphs, fingerprint, paragraph_reference, source_narration
 from app.services.text_extraction_model import ExtractionError
 from app.services.topic_service import create_private_topic
+from app.services.user_topic_service import register_topic
 
 WAIT_LIMIT = timedelta(minutes=15)
 WAIT_INTERVAL = timedelta(seconds=10)
@@ -308,6 +309,8 @@ class MemoryInterviewWorker:
             )
             db.add(question)
             db.flush()
+            # [新增] 追问与当事人的话题关联一起发布或回滚。
+            register_topic(db, root.owner_user_id, topic.id, actor=root.owner_user_id)
             if job.input_payload.get("prompt_id") is not None:
                 # 整个快照参与生成前复核，发布后只保存模型实际引用的依据。
                 documents = {

@@ -47,6 +47,7 @@ from app.models import (
     MemoryEntityResolution,
     FamilyPrompt,
     FamilyPromptPermission,
+    InterestDomain,
     MemoryFragment,
     MemoryGraphEvent,
     MemoryGraphEventElement,
@@ -57,9 +58,12 @@ from app.models import (
     MemorySourceRevision,
     MemoryValidationJob,
     Topic,
+    TopicInterest,
     TopicParticipant,
     User,
+    UserInterest,
     UserRelationship,
+    UserTopic,
 )
 from app.schemas.memory_extraction import EntityMention, ExtractedElement, StructuredElement
 from app.services.audio_transcription import AudioTranscriptionModel
@@ -200,7 +204,11 @@ def extraction_api(tmp_path, monkeypatch):
             FamilyPrompt,
             FragmentAttachment,
             Topic,
+            TopicInterest,
             TopicParticipant,
+            InterestDomain,
+            UserInterest,
+            UserTopic,
             AIProcessingJob,
             MemoryElement,
             *version_models,

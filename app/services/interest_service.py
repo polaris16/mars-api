@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models import InterestDomain, User, UserInterest
 from app.schemas.interest import InterestResponse
+from app.services.user_topic_service import refresh_recommendations
 
 
 class InterestService:
@@ -100,6 +101,8 @@ class InterestService:
 
             # SessionLocal 关闭了 autoflush；先写出软删除/新增状态，再读取最终选择列表。
             session.flush()
+            # [新增] 「开启」保存兴趣和生成名单在同一事务内完成。
+            refresh_recommendations(session, current_user.id, actor=current_user.id)
 
             # 只有必填的基础资料已填写且用户提交了兴趣选择，才完成首次引导。
             if (

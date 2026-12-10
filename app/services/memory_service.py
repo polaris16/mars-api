@@ -54,6 +54,7 @@ from app.services.upload_verification import (
     validate_file_signature,
 )
 from app.services.user_relationship_service import UserRelationshipService
+from app.services.user_topic_service import register_topic
 
 MAX_ATTACHMENTS_PER_SESSION = 9
 # [删除-旧] CONFIRMED_UPLOAD_STATES = {"uploaded", "attached"}
@@ -117,6 +118,26 @@ class MemoryService:
             if row.visibility == "public" and self._public_access(session, row, user_id):
                 return row, "viewer"
         raise self._not_found()
+
+    # [新增] 先校验会话访问，再检查 App 提供的话题，避免泄露其他会话的归属。
+    def upload_session_topic(
+        self, db: Session, actor: int, session_id: int, expected_topic_id: int | None,
+    ) -> int | None:
+        db.rollback()
+        with db.begin():
+            memory, _ = self._session_access(db, actor, session_id)
+            try:
+                self.require_upload_topic(memory, expected_topic_id)
+            except UploadItemError as exc:
+                raise HTTPException(
+                    exc.status_code, {"code": exc.code, "message": exc.detail, "retryable": exc.retryable}
+                ) from exc
+            return memory.topic_id
+
+    @staticmethod
+    def require_upload_topic(memory: MemorySession, expected_topic_id: int | None) -> None:
+        if expected_topic_id is not None and memory.topic_id != expected_topic_id:
+            raise UploadItemError(409, "话题与会话不匹配", code="topic_session_mismatch")
 
     @staticmethod
     def _require_source_owner(memory: MemorySession, role: str) -> None:
@@ -438,6 +459,38 @@ class MemoryService:
             )
             return row.id
 
+    def free_recording_session_id(
+        self, db: Session, owner_id: int, client_file_id: uuid.UUID, *, create: bool = False,
+    ) -> int:
+        """按首段文件定位本人会话，确认阶段只读取已授权的会话。"""
+        db.rollback()
+        with db.begin():
+            if create:
+                # 串行处理同一用户的首段申请，锁在签发存储授权前释放。
+                owner = db.scalar(
+                    select(User.id)
+                    .where(User.id == owner_id, User.is_del.is_(False))
+                    .with_for_update()
+                )
+                if owner is None:
+                    raise self._not_found()
+            row = db.scalar(
+                select(MemorySession).where(
+                    MemorySession.owner_user_id == owner_id,
+                    MemorySession.free_recording_client_file_id == client_file_id,
+                )
+            )
+            if row is not None:
+                if row.is_del:
+                    raise HTTPException(409, "这次自由录音会话已删除")
+                return row.id
+            if not create:
+                raise self._not_found()
+            return self.insert_session(
+                db, owner_id, SessionCreate(title="说两句", visibility="secret"),
+                free_recording_client_file_id=client_file_id,
+            ).id
+
     @staticmethod
     def _topic_session(db, actor, topic_id):
         # 旧数据归并前取最早的有效会话，避免同一话题反复切换 ID。
@@ -469,12 +522,14 @@ class MemoryService:
     @staticmethod
     def insert_session(
         session: Session, user_id: int, body: SessionCreate, *, session_kind: str = "regular",
+        free_recording_client_file_id: uuid.UUID | None = None,
     ) -> MemorySession:
         """可在调用方的事务内创建故事会话。"""
         row = MemorySession(
             owner_user_id=user_id,
             topic_id=body.topic_id,
             session_kind=session_kind,
+            free_recording_client_file_id=free_recording_client_file_id,
             title=body.title,
             visibility=body.visibility or (
                 "private" if get_settings().memory_pipeline_enabled else None
@@ -484,6 +539,9 @@ class MemoryService:
         )
         session.add(row)
         session.flush()
+        # [新增] 会话与用户的首次选题在同一事务内登记。
+        if row.topic_id is not None:
+            register_topic(session, user_id, row.topic_id, actor=user_id, selected_at=row.created_at)
         return row
 
     def list_sessions(
@@ -501,6 +559,15 @@ class MemoryService:
         user_id = user.id
         filters = [
             MemorySession.is_del.is_(False),
+            # 首段尚未确认的自由录音不会占据历史列表或总数。
+            or_(
+                MemorySession.free_recording_client_file_id.is_(None),
+                select(MemoryFragment.id).where(
+                    MemoryFragment.session_id == MemorySession.id,
+                    MemoryFragment.source_type == "audio",
+                    MemoryFragment.is_del.is_(False),
+                ).exists(),
+            ),
             or_(
                 MemorySession.owner_user_id == user_id,
                 MemorySessionMember.id.is_not(None),
@@ -627,7 +694,11 @@ class MemoryService:
         session.rollback()
         with session.begin():
             row, _ = self._session_access(session, actor, session_id, lock=True, owner_only=True)
-            if row.session_kind == "other" and (
+            # [删除-旧] if row.session_kind == "other" and (...):
+            is_free_recording = (
+                row.session_kind == "other" or row.free_recording_client_file_id is not None
+            )
+            if is_free_recording and (
                 values.get("topic_id") is not None
                 or values.get("visibility", "secret") != "secret"
             ):
@@ -642,6 +713,7 @@ class MemoryService:
                     self._require_system_topic(session, actor, target, lock=True)
                     if self._topic_session(session, actor, target) is not None:
                         raise HTTPException(409, "该话题已有录音会话")
+                    register_topic(session, actor, target, actor=actor, selected_at=datetime.now(timezone.utc))
             for key, value in values.items():
                 setattr(row, key, value)
             row.updated_by = user.id
@@ -1117,7 +1189,10 @@ class MemoryService:
     #         )
     #         raise UploadItemError(409, "上传授权已失效或素材状态不可确认", code=code)
 
-    def _check_upload_scope(self, session: Session, user: User, key: str, *, lock: bool) -> None:
+    # [修改] 在已加锁的上传范围内复核显式话题。
+    def _check_upload_scope(
+        self, session: Session, user: User, key: str, *, lock: bool, expected_topic_id: int | None = None,
+    ) -> None:
         parts = key.removeprefix("meike/").split("/")
         if len(parts) < 4 or parts[3] != "scope":
             return
@@ -1139,6 +1214,7 @@ class MemoryService:
         if purpose != "attachment":
             self._require_source_owner(memory, role)
         self._require_contribution(session, memory, user, role)
+        self.require_upload_topic(memory, expected_topic_id)
 
     # 待确认对象与查重替身必须属于原批量尝试；已验证附件可以同账号跨片段复用。
     def _batch_completion_asset(
@@ -1186,6 +1262,7 @@ class MemoryService:
         upload_receipt_url: str | None = None,
         expected_purpose: str | None = None,
         check_source_write: bool = False,
+        expected_topic_id: int | None = None,
     ) -> MediaAsset:
         user_id = user.id
         asset = self._asset(session, user_id, asset_id)
@@ -1195,6 +1272,7 @@ class MemoryService:
         if regional_session_id is not None:
             memory, role = self._session_access(session, user_id, regional_session_id)
             self._require_contribution(session, memory, user, role)
+            self.require_upload_topic(memory, expected_topic_id)
             if source_upload_id is not None:
                 self._require_source_owner(memory, role)
                 if check_source_write:
@@ -1272,7 +1350,7 @@ class MemoryService:
             raise HTTPException(status_code=422, detail="已上传文件 SHA-256 与声明不符")
         try:
             with session.begin():
-                self._check_upload_scope(session, user, object_key, lock=True)
+                self._check_upload_scope(session, user, object_key, lock=True, expected_topic_id=expected_topic_id)
                 # Another request may have confirmed or linked the object during the hash check.
                 asset = self._asset(session, user_id, asset_id, lock=True)
                 if attachment_upload_key is not None:
@@ -1290,7 +1368,7 @@ class MemoryService:
         except IntegrityError:
             # 并发上传同一文件时，部分唯一索引可能由另一请求先成功占用。
             with session.begin():
-                self._check_upload_scope(session, user, object_key, lock=True)
+                self._check_upload_scope(session, user, object_key, lock=True, expected_topic_id=expected_topic_id)
                 pending = self._asset(session, user_id, asset_id, lock=True)
                 if attachment_upload_key is not None:
                     pending = self._batch_completion_asset(session, pending, attachment_upload_key)
@@ -1549,6 +1627,7 @@ class MemoryService:
             "id": fragment.id,
             "session_id": fragment.session_id,
             "sequence_no": fragment.sequence_no,
+            "title": fragment.title,
             "contributor_id": fragment.contributor_id,
             "source_type": fragment.source_type,
             "is_private": fragment.is_private,
@@ -1586,12 +1665,32 @@ class MemoryService:
                 lock=True,
                 expected_session_id=session_id,
             )
-            self._require_source_owner(memory, role)
-            if memory.visibility is not None:
-                raise HTTPException(status_code=409, detail="请通过整理稿版本保存校订")
-            self._require_material_edit(session, memory, user, role, fragment.contributor_id)
-            fragment.transcript_edited = body.transcript_edited
-            fragment.updated_by = user.id
+            # [删除-旧] 片段 PATCH 只校订转写。
+            # self._require_source_owner(memory, role)
+            # if memory.visibility is not None:
+            #     raise HTTPException(status_code=409, detail="请通过整理稿版本保存校订")
+            # self._require_material_edit(session, memory, user, role, fragment.contributor_id)
+            # fragment.transcript_edited = body.transcript_edited
+            # fragment.updated_by = user.id
+
+            # [修改] 标题可单独编辑，转写仍走原版本与权限校验。
+            fields = body.model_fields_set
+            if "title" in fields:
+                if role != "owner":
+                    raise HTTPException(403, "只有会话所有者可以修改录音标题")
+                if fragment.source_type != "audio":
+                    raise HTTPException(422, "只有录音片段支持命名")
+            if "transcript_edited" in fields:
+                self._require_source_owner(memory, role)
+                if memory.visibility is not None:
+                    raise HTTPException(status_code=409, detail="请通过整理稿版本保存校订")
+                self._require_material_edit(session, memory, user, role, fragment.contributor_id)
+                fragment.transcript_edited = body.transcript_edited
+                fragment.updated_by = user.id
+            if "title" in fields and fragment.title != body.title:
+                fragment.title = body.title
+                fragment.updated_by = user.id
+                fragment.updated_at = datetime.now(timezone.utc)
         return fragment
 
     # 允许原素材提供者补交晚到的 ASR，同时保护已引用的原文。

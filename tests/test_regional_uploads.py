@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from time import monotonic
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import Settings, get_settings
-from app.models import MemoryFragment, MemorySession
+from app.models import MemoryFragment, MemorySession, Topic
 from app.services import aliyun_oss_sts
 from app.services.object_storage_service import ObjectStorageService
 from app.services.memory_extraction_service import MemoryExtractionService, Source
@@ -416,7 +416,166 @@ def test_other_recording_uses_one_private_session_per_account(extraction_api, mo
     assert client.delete(path, headers=OWNER).status_code == 409
 
 
-def test_session_material_upload_respects_friend_contribution(memory_api, monkeypatch):
+def test_free_recording_first_upload_and_resume_share_one_history_card(extraction_api, monkeypatch):
+    client, factory = extraction_api
+    configure(monkeypatch)
+    base = V2 + "free-recordings/material-uploads"
+    history = OLD.rstrip("/")
+    wav = b"RIFF\x00\x00\x00\x00WAVE"
+
+    def upload_first(label):
+        content = wav + label
+        file = upload_body("clip.wav", "audio", "audio/wav", content)
+        file.pop("media_type")
+        grant = client.post(base + "/batch", headers=OWNER, json={"items": [file]}).json()["items"][0]
+        assert grant["status"] == "upload_required", grant
+        repeated = client.post(base + "/batch", headers=OWNER, json={"items": [file]}).json()["items"][0]
+        assert repeated["asset_id"] == grant["asset_id"]
+        conflict = client.post(
+            base + "/batch", headers=OWNER,
+            json={"items": [{**file, "size_bytes": len(content) + 1}]},
+        ).json()["items"][0]
+        assert conflict["error"]["code"] == "file_id_conflict"
+        with factory() as db:
+            session = db.scalar(select(MemorySession).where(
+                MemorySession.free_recording_client_file_id == UUID(file["client_file_id"]),
+            ))
+            session_id = session.id
+            assert session.topic_id is None and session.session_kind == "regular"
+        assert session_id not in {
+            item["session_id"] for item in client.get(history, headers=OWNER).json()["items"]
+        }
+
+        put(client, grant, content)
+        receipts = {"items": [{"client_file_id": file["client_file_id"], "asset_id": grant["asset_id"]}]}
+        assert client.post(base + "/batch-complete", headers=VIEWER, json=receipts).status_code == 404
+        reply = client.post(base + "/batch-complete", headers=OWNER, json=receipts)
+        assert reply.status_code == 200, reply.text
+        saved = reply.json()["items"][0]
+        assert saved["status"] == "saved" and saved["session_id"] == session_id
+        retry = client.post(base + "/batch-complete", headers=OWNER, json=receipts)
+        assert retry.json()["items"][0] == saved
+        return saved, file, receipts
+
+    first, first_file, first_receipts = upload_first(b"first")
+    second, _, _ = upload_first(b"second")
+    assert first["session_id"] != second["session_id"]
+
+    session_id = first["session_id"]
+    more = V2 + f"{session_id}/material-uploads"
+    contents = [wav + b"continued", PNG + b"photo"]
+    items = [
+        {**upload_body("continued.wav", "audio", "audio/wav", contents[0]), "purpose": "recording"},
+        {**upload_body("photo.png", "image", "image/png", contents[1]), "purpose": "attachment"},
+    ]
+    grants = client.post(more + "/batch", headers=OWNER, json={"items": items}).json()["items"]
+    for grant, content in zip(grants, contents):
+        put(client, grant, content)
+    receipts = [
+        {"client_file_id": item["client_file_id"], "asset_id": grant["asset_id"], "purpose": item["purpose"]}
+        for item, grant in zip(items, grants)
+    ]
+    response = client.post(more + "/batch-complete", headers=OWNER, json={"items": receipts})
+    assert [item["status"] for item in response.json()["items"]] == ["saved", "attached"]
+    rows = {item["session_id"]: item for item in client.get(history, headers=OWNER).json()["items"]}
+    assert rows[session_id]["fragment_count"] == 2
+    assert rows[session_id]["attachment_count"] == 1
+    assert rows[second["session_id"]]["fragment_count"] == 1
+    assert client.get(f"{history}/{session_id}", headers=VIEWER).status_code == 404
+    assert client.patch(f"{history}/{session_id}", headers=OWNER, json={"visibility": "public"}).status_code == 409
+    assert client.delete(f"{history}/{session_id}", headers=OWNER).status_code == 200
+    assert client.post(base + "/batch", headers=OWNER, json={"items": [first_file]}).status_code == 409
+    assert client.post(base + "/batch-complete", headers=OWNER, json=first_receipts).status_code == 409
+
+
+# [新增] 同一对接口覆盖首段、续录、混传和话题配对。
+def test_unified_material_upload_resolves_scope_and_reuses_sessions(extraction_api, monkeypatch):
+    client, factory = extraction_api
+    configure(monkeypatch)
+    base = V2 + "material-uploads"
+    paths = client.get("/openapi.json").json()["paths"]
+    for action in ("batch", "batch-complete"):
+        assert not paths[f"{base}/{action}"]["post"].get("deprecated", False)
+        for old_scope in ("{session_id}", "free-recordings"):
+            assert paths[f"{V2}{old_scope}/material-uploads/{action}"]["post"]["deprecated"]
+    with factory.begin() as db:
+        topic = Topic(code="unified-upload", title="故乡", summary="", prompt="说说您的故乡",
+                      icon_key="mic", category="test")
+        db.add(topic)
+        db.flush()
+        topic_id = topic.id
+
+    recording_bytes = b"RIFF\x00\x00\x00\x00WAVEunified"
+    recording = {**upload_body("clip.wav", "audio", "audio/wav", recording_bytes), "purpose": "recording"}
+    image = PNG + b"unified"
+    attachment = {**upload_body("photo.png", "image", "image/png", image), "purpose": "attachment"}
+
+    def authorize(items, scope=None, headers=OWNER):
+        return client.post(base + "/batch", headers=headers, json={**(scope or {}), "items": items})
+
+    def receipt(item, grant):
+        return {key: item[key] for key in ("client_file_id", "purpose")} | {"asset_id": grant["asset_id"]}
+
+    def complete(items, scope=None, headers=OWNER):
+        return client.post(base + "/batch-complete", headers=headers, json={**(scope or {}), "items": items})
+
+    assert authorize([attachment]).status_code == 422
+    assert authorize([recording, attachment], {"topic_id": topic_id}).status_code == 422
+    free = authorize([recording], {"session_id": None, "topic_id": None})
+    assert free.status_code == 200 and free.headers["Cache-Control"] == "no-store", free.text
+    free = free.json()
+    assert free["topic_id"] is None
+    assert authorize([recording]).json()["session_id"] == free["session_id"]
+    another = {**recording, "client_file_id": str(uuid4())}
+    assert authorize([another]).json()["session_id"] != free["session_id"]
+    free_scope = {"session_id": free["session_id"]}
+    assert authorize([attachment], {**free_scope, "topic_id": topic_id}).json()["detail"]["code"] == "topic_session_mismatch"
+    assert authorize([attachment], free_scope, headers=VIEWER).status_code == 404
+
+    grant = free["items"][0]
+    put(client, grant, recording_bytes)
+    receipts = [receipt(recording, grant)]
+    assert complete(receipts).status_code == 422
+    assert complete(receipts, free_scope, headers=VIEWER).status_code == 404
+    assert complete(receipts, {**free_scope, "topic_id": topic_id}).status_code == 409
+    saved = complete(receipts, free_scope)
+    assert saved.status_code == 200 and saved.json()["items"][0]["status"] == "saved", saved.text
+    assert complete(receipts, free_scope).json() == saved.json()
+
+    topic_recording = {**recording, "client_file_id": str(uuid4())}
+    opened = authorize([topic_recording], {"topic_id": topic_id})
+    assert opened.status_code == 200 and opened.json()["topic_id"] == topic_id, opened.text
+    topic_session = opened.json()["session_id"]
+    assert topic_session != free["session_id"]
+    assert authorize([topic_recording], {"topic_id": topic_id}).json()["session_id"] == topic_session
+    pair = {"session_id": topic_session, "topic_id": topic_id}
+    mixed = authorize([topic_recording, attachment], pair)
+    assert mixed.status_code == 200, mixed.text
+    grants = mixed.json()["items"]
+    for grant, content in zip(grants, [recording_bytes, image], strict=True):
+        put(client, grant, content)
+    mixed_receipts = [receipt(item, grant) for item, grant in zip([topic_recording, attachment], grants, strict=True)]
+    mismatch = complete(mixed_receipts, {**pair, "topic_id": topic_id + 1})
+    assert mismatch.status_code == 409 and mismatch.json()["detail"]["code"] == "topic_session_mismatch"
+    result = complete(mixed_receipts, {"session_id": topic_session}).json()
+    assert result["session_id"] == topic_session and result["topic_id"] == topic_id
+    assert [item["status"] for item in result["items"]] == ["saved", "attached"]
+
+    continued_bytes = recording_bytes + b"continued"
+    continued = {
+        **upload_body("more.wav", "audio", "audio/wav", continued_bytes), "purpose": "recording",
+    }
+    continuation = authorize([continued], free_scope).json()
+    assert continuation["session_id"] == free["session_id"] and continuation["topic_id"] is None
+    continued_grant = continuation["items"][0]
+    put(client, continued_grant, continued_bytes)
+    result = complete([receipt(continued, continued_grant)], free_scope).json()["items"][0]
+    assert result["status"] == "saved"
+    assert result["fragment_id"] != saved.json()["items"][0]["fragment_id"]
+
+
+@pytest.mark.parametrize("unified", [False, True])
+def test_session_material_upload_respects_friend_contribution(memory_api, monkeypatch, unified):
     client, owner, _ = memory_api
     configure(monkeypatch)
     friend = login(client, "13800000002")
@@ -431,8 +590,9 @@ def test_session_material_upload_respects_friend_contribution(memory_api, monkey
             "purpose": "recording",
         },
     ]
-    base = V2 + "11/material-uploads"
-    reply = client.post(f"{base}/batch", headers=friend, json={"items": items})
+    base = V2 + ("material-uploads" if unified else "11/material-uploads")
+    scope = {"session_id": 11} if unified else {}
+    reply = client.post(f"{base}/batch", headers=friend, json={**scope, "items": items})
     assert reply.status_code == 200, reply.text
     attachment, recording = reply.json()["items"]
     assert recording["status"] == "failed"
@@ -442,10 +602,10 @@ def test_session_material_upload_respects_friend_contribution(memory_api, monkey
         "client_file_id": attachment["client_file_id"],
         "asset_id": attachment["asset_id"],
     }
-    saved = client.post(f"{base}/batch-complete", headers=friend, json={"items": [receipt]})
+    saved = client.post(f"{base}/batch-complete", headers=friend, json={**scope, "items": [receipt]})
     assert saved.json()["items"][0]["status"] == "attached"
     assert client.patch(consent, headers=friend, json={"consent_status": "withdrawn"}).status_code == 200
-    retry = client.post(f"{base}/batch-complete", headers=friend, json={"items": [receipt]})
+    retry = client.post(f"{base}/batch-complete", headers=friend, json={**scope, "items": [receipt]})
     assert retry.json()["items"][0]["error"]["code"] == "contribution_not_allowed"
 
 

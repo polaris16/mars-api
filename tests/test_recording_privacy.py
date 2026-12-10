@@ -4,8 +4,10 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import func, select
 
 from app.core.config import get_settings
+from app.models import AIProcessingJob, Topic
 from app.schemas.memory_extraction import EntityMention, StructuredElement
 from app.services.audio_transcription import AudioTranscriptionModel, TranscriptionResult
 from app.services.memory_pipeline import MemoryPipelineService
@@ -40,6 +42,108 @@ def save_recording(client, session_id, asset_id, **values):
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+# [新增] 同一接口命名话题录音和「说两句」，遵守各自会话的可见范围。
+@pytest.mark.parametrize("with_topic", [False, True])
+def test_recording_title_edit_preserves_source_and_processing(extraction_api, monkeypatch, with_topic):
+    client, factory = extraction_api
+    configure(monkeypatch)
+    monkeypatch.setattr(get_settings(), "ai_asr_enabled", True)
+    monkeypatch.setattr(get_settings(), "ai_asr_provider", "mock")
+    monkeypatch.setattr(
+        AudioTranscriptionModel, "transcribe",
+        lambda *_args, **_kwargs: TranscriptionResult("我第一次上班。"),
+    )
+    scope = {}
+    if with_topic:
+        with factory.begin() as db:
+            topic = Topic(
+                code="recording-title", title="工作回忆", prompt="说说第一次上班",
+                summary="", category="工作", icon_key="mic",
+            )
+            db.add(topic)
+            db.flush()
+            scope["topic_id"] = topic.id
+
+    wav = b"RIFF\x00\x00\x00\x00WAVEtitle"
+    upload = "/api/v2/recording-sessions/material-uploads"
+    item = {**upload_body("named.wav", "audio", "audio/wav", wav), "purpose": "recording"}
+    authorized = client.post(f"{upload}/batch", headers=OWNER, json={**scope, "items": [item]})
+    assert authorized.status_code == 200, authorized.text
+    session_id = authorized.json()["session_id"]
+    grant, = authorized.json()["items"]
+    put(client, grant, wav)
+    saved = client.post(f"{upload}/batch-complete", headers=OWNER, json={
+        "session_id": session_id,
+        "items": [{
+            "purpose": "recording", "client_file_id": item["client_file_id"],
+            "asset_id": grant["asset_id"], "duration_ms": 1500,
+        }],
+    })
+    assert saved.status_code == 200 and saved.json()["items"][0]["status"] == "saved", saved.text
+    fragment_id = saved.json()["items"][0]["fragment_id"]
+    with factory() as db:
+        assert MemoryPipelineService().run(db, "asr")
+    session = f"/api/recording-sessions/{session_id}"
+    fragment = f"{session}/fragments/{fragment_id}"
+    initial = client.get(fragment, headers=OWNER).json()
+    assert initial["title"] is None
+    assert initial["transcript_raw"] == "我第一次上班。"
+    assert client.get(f"{session}/fragments?source_type=audio", headers=OWNER).json()["items"][0]["title"] is None
+    with factory() as db:
+        original_job_count = db.scalar(select(func.count()).select_from(AIProcessingJob))
+
+    if with_topic:
+        confirm_relationship(client, OWNER, VIEWER, user_id=2, kind="family", code="sibling_of")
+        assert client.patch(session, headers=OWNER, json={"visibility": "public"}).status_code == 200
+        assert client.get(fragment, headers=VIEWER).status_code == 200
+    wrong_session = f"{SESSION}/fragments/{fragment_id}"
+    assert client.patch(wrong_session, headers=OWNER, json={"title": "错配"}).status_code == 404
+    denied = client.patch(fragment, headers=VIEWER, json={"title": "别人的改名"})
+    assert denied.status_code == (403 if with_topic else 404)
+
+    for invalid in ("  ", "长" * 101, "第一行\n第二行", "带换行\n", "空\x00字符"):
+        assert client.patch(fragment, headers=OWNER, json={"title": invalid}).status_code == 422
+    assert client.patch(fragment, headers=OWNER, json={}).status_code == 422
+    edited = client.patch(fragment, headers=OWNER, json={"title": "  第一次上班  "})
+    assert edited.status_code == 200 and edited.json()["title"] == "第一次上班", edited.text
+    assert edited.json()["source_asset"]["asset_id"] == initial["source_asset"]["asset_id"]
+    assert edited.json()["source_asset"]["duration_ms"] == 1500
+    assert edited.json()["recorded_at"] == initial["recorded_at"]
+    assert edited.json()["transcript_raw"] == initial["transcript_raw"]
+    assert client.patch(fragment, headers=OWNER, json={"title": "第一次上班"}).json()["title"] == "第一次上班"
+    assert client.get(fragment, headers=OWNER).json()["title"] == "第一次上班"
+    assert client.get(f"{session}/fragments?source_type=audio", headers=OWNER).json()["items"][0]["title"] == "第一次上班"
+    assert client.get(session, headers=OWNER).json()["fragments"][0]["title"] == "第一次上班"
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(AIProcessingJob)) == original_job_count
+
+    conflict = client.patch(fragment, headers=OWNER, json={"title": "回滚", "transcript_edited": "旧式校订"})
+    assert conflict.status_code == 409
+    assert client.get(fragment, headers=OWNER).json()["title"] == "第一次上班"
+    assert client.patch(fragment, headers=OWNER, json={"title": None}).json()["title"] is None
+    assert client.delete(fragment, headers=OWNER).status_code == 200
+    assert client.patch(fragment, headers=OWNER, json={"title": "已删除"}).status_code == 404
+
+
+def test_legacy_transcript_patch_with_optional_recording_title(extraction_api, monkeypatch):
+    client, _ = extraction_api
+    configure(monkeypatch)
+    audio = upload_recording(client, 11, audio=b"RIFF\x00\x00\x00\x00WAVElegacy")
+    saved = save_recording(client, 11, audio)
+    fragment = f"{FRAGMENTS}/{saved['fragment_id']}"
+    original = client.patch(fragment, headers=OWNER, json={"transcript_edited": "旧版校订"})
+    assert original.status_code == 200 and original.json()["title"] is None
+    assert client.patch(fragment, headers=OWNER, json={"title": "录音一"}).json()["transcript_edited"] == "旧版校订"
+    cleared = client.patch(fragment, headers=OWNER, json={"transcript_edited": None})
+    assert cleared.json()["transcript_edited"] is None and cleared.json()["title"] == "录音一"
+
+    text = client.post(FRAGMENTS, headers=OWNER, json={"source_type": "text", "content_text": "一段文字"})
+    assert text.status_code == 201, text.text
+    assert client.patch(
+        f"{FRAGMENTS}/{text.json()['fragment_id']}", headers=OWNER, json={"title": "文字标题"},
+    ).status_code == 422
 
 
 def test_shared_story_reads_only_visible_recordings_and_derived_data(extraction_api, monkeypatch):

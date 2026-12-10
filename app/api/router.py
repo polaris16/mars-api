@@ -11,8 +11,10 @@ from app.api.endpoints.topics import media_router as topic_media_router
 from app.api.endpoints.users import router as users_router
 from app.api.endpoints.user_relationships import router as user_relationships_router
 from app.api.endpoints.memories import router as memories_router
+from app.api.endpoints.regional_uploads import free_recording_router as free_recording_uploads_router
 from app.api.endpoints.regional_uploads import other_router as other_recording_uploads_router
 from app.api.endpoints.regional_uploads import router as regional_uploads_router
+from app.api.endpoints.regional_uploads import unified_router as unified_material_uploads_router
 from app.api.endpoints.user_avatars import router as user_avatars_router
 from app.api.endpoints.memory_extraction import router as memory_extraction_router
 from app.api.endpoints.memory_processing import router as memory_processing_router
@@ -39,7 +41,9 @@ api_router.include_router(users_router)
 api_router.include_router(user_relationships_router)
 api_router.include_router(contacts_router)
 api_router.include_router(memories_router)  # 注册录音与素材管理路由。
-# 自由录音静态路径优先于带会话 ID 的直传路由。
+# [修改] 静态上传入口在带会话 ID 的直传路由之前注册。
+api_router.include_router(unified_material_uploads_router)
+api_router.include_router(free_recording_uploads_router)
 api_router.include_router(other_recording_uploads_router)
 api_router.include_router(regional_uploads_router)
 api_router.include_router(user_avatars_router)

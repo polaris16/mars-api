@@ -375,7 +375,7 @@ def get_fragment(
 @router.patch(
     "/recording-sessions/{session_id}/fragments/{fragment_id}",
     response_model=FragmentResponse,
-    summary="编辑语音转写文本",
+    summary="编辑录音标题或旧版转写文本",
 )
 def patch_fragment(
     session_id: int,

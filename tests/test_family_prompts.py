@@ -5,11 +5,12 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from uuid import uuid4
 
+import pytest
 from PIL import Image
 
 from app.db.database import get_db
 from app.main import app
-from app.models import FamilyPrompt, MemoryFragment, MemorySession
+from app.models import FamilyPrompt, MemoryFragment, MemorySession, UserTopic
 from app.services.memory_pipeline import MemoryPipelineService
 from test_attachment_batch_upload import client, login, memory_api
 from test_memory_extraction import OWNER, VIEWER, extraction_api
@@ -54,7 +55,8 @@ def send_prompt(client, sender, permission_id, title):
     return prompt, image
 
 
-def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
+@pytest.mark.parametrize("unified", [False, True])
+def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch, unified):
     client, recipient, _ = memory_api
     configure(monkeypatch)
     monkeypatch.setattr(MemoryPipelineService, "prepare", lambda *args, **kwargs: "ASR_UNAVAILABLE")
@@ -79,8 +81,28 @@ def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
     assert feed["items"][0]["recording_status"] == "not_started"
     assert client.get(feed["items"][0]["media"]["preview_url"]).content == image
     assert client.get(path, headers=recipient).json().get("session_id") is None
-    # 首页统一话题卡的 ID 用于详情，开讲必须取家人点题的业务 ID。
+    # 话题卡 ID 支持统一入口，发题人和访客均无权为长辈开录。
     topic_id = feed["items"][0]["topic_id"]
+    # [新增] 送达才登记给接收者，发送者无权代为隐藏。
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        association = db.get(UserTopic, (1, topic_id))
+        assert association is not None and association.selected_at is None
+        assert db.get(UserTopic, (2, topic_id)) is None
+    flag = f"/api/users/me/topics/{topic_id}/not-interested"
+    home_path = "/api/topics/recommended?mode=home&source=family_prompt"
+    home_card, = client.get(home_path, headers=recipient).json()["items"]
+    assert home_card["topic_id"] == topic_id and home_card["home_group"] == "pending"
+    assert home_card["topic_status"] == "not_started" and home_card["from_user_id"] == 2
+    assert home_card["media"]["url"] == home_card["media_url"]
+    assert client.put(flag, headers=sender).status_code == 404
+    assert client.put(flag, headers=stranger).status_code == 404
+    marked = client.put(flag, headers=recipient).json()
+    assert marked["not_interested_at"]
+    assert client.get(home_path, headers=recipient).json()["total"] == 0
+    assert client.post(f"{path}/send", headers=sender).status_code == 200
+    assert client.put(flag, headers=recipient).json() == marked
+    assert client.get(path, headers=recipient).json()["recording_status"] == "not_started"
+    assert client.delete(flag, headers=recipient).json()["not_interested_at"] is None
     catalog = client.get(
         "/api/topics/recommended?mode=catalog&source=family_prompt", headers=recipient
     ).json()
@@ -95,8 +117,19 @@ def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
     start_by_topic = f"/api/topics/{topic_id}/start-recording"
     assert client.post(start_by_topic, headers=sender).status_code == 404
     assert client.post(start_by_topic, headers=stranger).status_code == 404
-    response = client.post(start_by_topic, headers=recipient)
-    assert response.status_code == 201, response.text
+    wav = b"RIFF\x00\x00\x00\x00WAVE"
+    body = {**upload_body("story.wav", "audio", "audio/wav", wav), "purpose": "recording"}
+    if unified:
+        url = f"{V2}/recording-sessions/material-uploads/batch"
+        upload_request = {"topic_id": topic_id, "items": [body]}
+        assert client.post(url, headers=sender, json=upload_request).status_code == 404
+        assert client.post(url, headers=stranger, json=upload_request).status_code == 404
+        response = client.post(url, headers=recipient, json=upload_request)
+        assert response.status_code == 200, response.text
+        assert response.json()["items"][0]["status"] == "upload_required"
+    else:
+        response = client.post(start_by_topic, headers=recipient)
+        assert response.status_code == 201, response.text
     session_id = response.json()["session_id"]
     repeated = client.post(start_by_topic, headers=recipient)
     assert repeated.status_code == 200 and repeated.json() == {"session_id": session_id}
@@ -108,9 +141,7 @@ def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
     assert "session_id" not in client.get(path, headers=sender).json()
     assert client.get(f"{MEMORY}/{session_id}", headers=sender).status_code == 404
 
-    wav = b"RIFF\x00\x00\x00\x00WAVE"
     sources = f"{V2}/recording-sessions/{session_id}/source-uploads"
-    body = {**upload_body("story.wav", "audio", "audio/wav", wav), "purpose": "recording"}
     response = client.post(sources, headers=recipient, json=body)
     assert response.status_code == 200, response.text
     upload = response.json()
@@ -134,7 +165,15 @@ def test_family_prompt_publish_and_save_in_own_story(memory_api, monkeypatch):
     )
     assert reply.status_code == 201, reply.text
     assert client.get(BASE + "?recording_status=recorded", headers=recipient).json()["total"] == 1
+    recorded, = client.get(home_path, headers=recipient).json()["items"]
+    assert (recorded["home_group"], recorded["session_id"], recorded["topic_status"]) == (
+        "recorded", session_id, "recorded",
+    )
+    assert client.put(flag, headers=recipient).status_code == 200
+    assert client.get(home_path, headers=recipient).json()["total"] == 0
+    assert client.delete(flag, headers=recipient).status_code == 200
     assert client.post(f"{RELATIONSHIPS}/{relation}/revoke", headers=recipient).status_code == 200
+    assert client.get(home_path, headers=recipient).json()["total"] == 0
     assert client.get(BASE, headers=recipient).json()["total"] == 0
     assert client.get(path, headers=recipient).status_code == 404
     assert client.post(start_by_topic, headers=recipient).status_code == 404
