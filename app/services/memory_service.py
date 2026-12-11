@@ -409,6 +409,60 @@ class MemoryService:
         )
         return excerpt[:160] if excerpt else None
 
+    # [新增] 当前页按会话聚合。共享会话的片段和旧版附件沿用详情页的隐私规则。
+    @classmethod
+    def _page_material(cls, db: Session, page_rows, actor: int):
+        fragments = MemoryFragment
+        attachments = FragmentAttachment
+        session_ids = [row.id for row, _ in page_rows]
+        owned_ids = [row.id for row, _ in page_rows if row.owner_user_id == actor]
+        visible_fragments = (
+            fragments.session_id.in_(session_ids),
+            fragments.is_del.is_(False),
+            or_(fragments.session_id.in_(owned_ids), fragments.is_private.is_(False)),
+        )
+        stats = {
+            session_id: (count, duration)
+            for session_id, count, duration in db.execute(
+                select(
+                    fragments.session_id, func.count(fragments.id),
+                    func.coalesce(func.sum(MediaAsset.duration_ms), 0),
+                )
+                .outerjoin(MediaAsset, fragments.source_asset_id == MediaAsset.id)
+                .where(*visible_fragments)
+                .group_by(fragments.session_id)
+            )
+        }
+        attachment_counts = {
+            session_id: count
+            for session_id, count in db.execute(
+                select(attachments.session_id, func.count())
+                .where(
+                    attachments.session_id.in_(session_ids), attachments.is_del.is_(False),
+                    or_(attachments.session_id.in_(owned_ids), cls._attachment_has_no_private_fragment()),
+                )
+                .group_by(attachments.session_id)
+            )
+        }
+        # 最新片段为空时摘要仍为空，排序规则与单会话摘要一致。
+        ranked = select(
+            fragments.session_id,
+            func.coalesce(
+                fragments.transcript_edited, fragments.transcript_raw, fragments.content_text,
+            ).label("excerpt"),
+            func.row_number().over(
+                partition_by=fragments.session_id,
+                order_by=(fragments.recorded_at.desc(), fragments.sequence_no.desc()),
+            ).label("rank"),
+        ).where(*visible_fragments).subquery()
+        excerpts = {
+            session_id: excerpt[:160] if excerpt else None
+            for session_id, excerpt in db.execute(
+                select(ranked.c.session_id, ranked.c.excerpt).where(ranked.c.rank == 1)
+            )
+        }
+        return stats, attachment_counts, excerpts
+
     def create_session(self, session: Session, user: User, body: SessionCreate) -> MemorySession:
         # [删除-旧] user_id = user.id
         # [删除-旧] session.rollback()
@@ -638,48 +692,48 @@ class MemoryService:
         ]
         total = len(rows)
         start = (page - 1) * page_size
+        page_rows = rows[start : start + page_size]
+        if not page_rows:
+            return {"items": [], "page": page, "page_size": page_size, "total": total}
+        stats, attachment_counts, excerpts = self._page_material(session, page_rows, user_id)
+        topic_ids = {row.topic_id for row, _ in page_rows if row.topic_id is not None}
+        topic_titles = {}
+        if topic_ids:
+            topic_titles = {
+                topic_id: title
+                for topic_id, title in session.execute(
+                    TopicService.visible_query(user_id)
+                    .with_only_columns(Topic.id, Topic.title)
+                    .where(Topic.id.in_(topic_ids))
+                )
+            }
         items = []
-        for row, last_recorded_at in rows[start : start + page_size]:
-            owner = row.owner_user_id == user_id
-            fragment_filters = self._fragment_filters(row.id, owner)
-            fragment_count = (
-                session.scalar(select(func.count(MemoryFragment.id)).where(*fragment_filters))
-                or 0
-            )
-            attachment_count = (
-                session.scalar(
-                    select(func.count()).select_from(
-                        self._attachment_query(row.id, None, include_private=owner).subquery()
-                    )
-                )
-                or 0
-            )
-            duration_ms = (
-                session.scalar(
-                    select(func.coalesce(func.sum(MediaAsset.duration_ms), 0))
-                    .join(MemoryFragment, MemoryFragment.source_asset_id == MediaAsset.id)
-                    .where(*fragment_filters)
-                )
-                or 0
-            )
-            topic_title = self._visible_topic_title(session, user_id, row.topic_id)
-            # 摘要使用录制时间，与会话的最近素材时间保持一致。
-            excerpt = self._latest_excerpt(session, row.id, owner)
+        # [删除-旧] 每个会话单独查询片段数、附件数、总时长、话题名称和最新摘要。
+        # fragment_count = session.scalar(select(func.count(MemoryFragment.id)).where(*fragment_filters))
+        # attachment_count = session.scalar(select(func.count()).select_from(
+        #     self._attachment_query(row.id, None, include_private=owner).subquery()))
+        # duration_ms = session.scalar(select(func.coalesce(func.sum(MediaAsset.duration_ms), 0))
+        #     .join(MemoryFragment, MemoryFragment.source_asset_id == MediaAsset.id).where(*fragment_filters))
+        # topic_title = self._visible_topic_title(session, user_id, row.topic_id)
+        # 摘要使用录制时间，与会话的最近素材时间保持一致。
+        # excerpt = self._latest_excerpt(session, row.id, owner)
+        for row, last_recorded_at in page_rows:
+            fragment_count, duration_ms = stats.get(row.id, (0, 0))
             items.append(
                 {
                     "id": row.id,
                     "session_kind": row.session_kind,
                     "topic_id": row.topic_id,
-                    "topic_title": topic_title,
+                    "topic_title": topic_titles.get(row.topic_id),
                     "title": row.title,
                     "is_favorite": row.is_favorite,
                     "visibility": row.visibility,
                     "last_recorded_at": last_recorded_at,
                     "created_at": row.created_at,
                     "fragment_count": fragment_count,
-                    "attachment_count": attachment_count,
+                    "attachment_count": attachment_counts.get(row.id, 0),
                     "duration_ms": duration_ms,
-                    "transcript_excerpt": excerpt,
+                    "transcript_excerpt": excerpts.get(row.id),
                 }
             )
         return {"items": items, "page": page, "page_size": page_size, "total": total}
@@ -1935,18 +1989,23 @@ class MemoryService:
         return memory, role
 
     @staticmethod
-    def _attachment_query(memory_id: int, fragment_id: int | None, *, include_private: bool):
+    def _attachment_has_no_private_fragment():
+        # 旧版片段附件仍可出现在故事附件列表，继承所挂录音的隐私。
+        return ~select(MemoryFragment.id).where(
+            MemoryFragment.id == FragmentAttachment.fragment_id,
+            MemoryFragment.is_private.is_(True),
+        ).exists()
+
+    @classmethod
+    def _attachment_query(cls, memory_id: int, fragment_id: int | None, *, include_private: bool):
         query = select(FragmentAttachment).where(
             FragmentAttachment.session_id == memory_id, FragmentAttachment.is_del.is_(False)
         )
         if fragment_id is not None:
             query = query.where(FragmentAttachment.fragment_id == fragment_id)
         if not include_private:
-            # 旧版片段附件仍可出现在故事附件列表，继承所挂录音的隐私。
-            query = query.where(~select(MemoryFragment.id).where(
-                MemoryFragment.id == FragmentAttachment.fragment_id,
-                MemoryFragment.is_private.is_(True),
-            ).exists())
+            # [修改] 详情和历史统计共用旧版片段附件的隐私判定。
+            query = query.where(cls._attachment_has_no_private_fragment())
         return query
 
     def list_attachments(

@@ -7,14 +7,14 @@ import pytest
 from sqlalchemy import func, select
 
 from app.core.config import get_settings
-from app.models import AIProcessingJob, Topic
+from app.models import AIProcessingJob, FragmentAttachment, MemoryFragment, Topic
 from app.schemas.memory_extraction import EntityMention, StructuredElement
 from app.services.audio_transcription import AudioTranscriptionModel, TranscriptionResult
 from app.services.memory_pipeline import MemoryPipelineService
 from app.services.text_extraction_model import TextExtractionModel
 from test_family_prompts import BASE, PERMISSIONS, send_prompt
 from test_memory_extraction import ELEMENTS, FRAGMENTS, OWNER, SESSION, VIEWER, extraction_api
-from test_regional_uploads import configure, put, upload_body
+from test_regional_uploads import PNG, configure, put, upload_body
 from test_user_relationships import confirm_relationship
 
 
@@ -196,6 +196,31 @@ def test_shared_story_reads_only_visible_recordings_and_derived_data(extraction_
     assert [row["session_id"] for row in stories] == [11]
     for field in ("fragment_count", "duration_ms", "transcript_excerpt", "last_recorded_at"):
         assert stories[0][field] == shared[field]
+    # [新增] 同页统计应隐藏旧版私密片段附件，并保留会话级附件。
+    uploads = "/api/v2/recording-sessions/11/material-uploads"
+    picture = PNG + b"history"
+    item = {**upload_body("history.png", "image", "image/png", picture), "purpose": "attachment"}
+    grants = client.post(f"{uploads}/batch", headers=OWNER, json={"items": [item]})
+    assert grants.status_code == 200, grants.text
+    grant, = grants.json()["items"]
+    put(client, grant, picture)
+    saved = client.post(f"{uploads}/batch-complete", headers=OWNER, json={
+        "items": [{
+            "purpose": "attachment", "client_file_id": item["client_file_id"],
+            "asset_id": grant["asset_id"],
+        }],
+    })
+    assert saved.status_code == 200 and saved.json()["items"][0]["status"] == "attached"
+    with factory.begin() as db:
+        private_fragment = db.get(MemoryFragment, private["fragment_id"])
+        db.add(FragmentAttachment(
+            session_id=11, fragment_id=private_fragment.id, media_asset_id=grant["asset_id"],
+            contributor_id=private_fragment.contributor_id,
+        ))
+    owner_history = client.get("/api/recording-sessions", headers=OWNER).json()["items"]
+    owner_story = next(row for row in owner_history if row["session_id"] == 11)
+    viewer_story, = client.get("/api/recording-sessions", headers=VIEWER).json()["items"]
+    assert (owner_story["attachment_count"], viewer_story["attachment_count"]) == (2, 1)
     assert client.get(FRAGMENTS, headers=VIEWER).json()["total"] == 1
     assert client.get(FRAGMENTS, headers=OWNER).json()["total"] == 2
 
