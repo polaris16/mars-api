@@ -9,6 +9,9 @@ from app.api.dependencies import PaginateOnly
 from app.api.endpoints.benefits import BenefitRoute, Context, Key, Page, Storage, require_benefits
 from app.schemas.benefits import BenefitPage, Id
 from app.schemas.product_experience import (
+    AutomaticPreviewCard,
+    AutomaticPreviewInput,
+    AutomaticPreviewView,
     CatalogPatch,
     CategoriesView,
     CategoryCreate,
@@ -28,12 +31,14 @@ from app.schemas.product_experience import (
     PhotoConfirmed,
     PhotoUpload,
     PreviewInput,
+    PreviewStatus,
     PreviewView,
     ProductAdminView,
     ProductCard,
     ProductCreate,
     ProductDemoItemView,
     ProductDemoView,
+    ProductExperienceQuota,
     ProductVersionInput,
     ProductVersionView,
     ResultCard,
@@ -57,12 +62,71 @@ from app.services.product_experience_demo import (
     demo_object_key,
 )
 from app.services.product_experience_results import ProductResultService
+from app.services.product_experience_quota import ProductExperienceQuotaService
 from app.services.product_media import PERSON_IMAGE, complete_upload, delete_photo
 
 router = APIRouter(route_class=BenefitRoute, dependencies=[Depends(require_benefits)])
 catalog = ProductCatalogService()
 experiences = ProductExperienceService()
+automatic_experiences = ProductExperienceQuotaService()
 results = ProductResultService()
+
+
+# [新增] V2 由登录用户自动匹配权益，旧轮次入口继续服务已接入的 App。
+@router.get(
+    "/v2/product-experiences/quota", tags=["产品体验"], response_model=ProductExperienceQuota
+)
+def get_product_experience_quota(ctx: Context):
+    return automatic_experiences.quota(ctx)
+
+
+@router.post(
+    "/v2/product-experiences/photo-upload-authorizations",
+    tags=["产品体验"],
+    status_code=201,
+    response_model=PhotoAuthorization,
+)
+def authorize_automatic_product_photo(ctx: Context, storage: Storage, body: TryOnImageUpload):
+    return automatic_experiences.photo_authorization(ctx, storage, body)
+
+
+@router.post(
+    "/v2/product-experiences/previews",
+    tags=["产品体验"],
+    status_code=202,
+    response_model=AutomaticPreviewView,
+    responses={200: {"model": AutomaticPreviewView}},
+)
+def submit_automatic_product_preview(
+    ctx: Context, storage: Storage, idem: Key, body: AutomaticPreviewInput, response: Response
+):
+    view, created = automatic_experiences.submit(ctx, storage, idem, body)
+    if not created:
+        response.status_code = 200
+    return view
+
+
+@router.get(
+    "/v2/product-experiences/previews",
+    tags=["产品体验"],
+    response_model=BenefitPage[AutomaticPreviewCard],
+)
+def list_automatic_product_previews(
+    ctx: Context, storage: Storage, page: Page, sort: CreatedSort = "default",
+    paginate: PaginateOnly = True, status: PreviewStatus | None = None,
+):
+    return automatic_experiences.previews(
+        ctx, storage, page.number, page.size, sort, paginate, status
+    )
+
+
+@router.get(
+    "/v2/product-experiences/previews/{preview_id}",
+    tags=["产品体验"],
+    response_model=AutomaticPreviewView,
+)
+def get_automatic_product_preview(ctx: Context, storage: Storage, preview_id: Id):
+    return automatic_experiences.preview(ctx, storage, preview_id)
 
 
 @router.get("/products/categories", tags=["产品目录"], response_model=CategoriesView)

@@ -24,9 +24,12 @@ from app.main import app
 from app.models import (
     Base,
     BenefitBalance,
+    BenefitGrant,
     BenefitOrderEvent,
+    BenefitServiceOrder,
     MediaAsset,
     ProductExperiencePreview,
+    ProductExperienceResult,
     ProductExperienceRound,
 )
 from app.services import aliyun_try_on, object_storage_service, product_experience_worker
@@ -51,6 +54,7 @@ from test_benefit_flows import OPS, USER, benefits, configure, send
 from test_user_relationships import RELATIONSHIPS, client, confirm_relationship
 
 EXPERIENCES = "/api/product-experiences"
+AUTOMATIC = "/api/v2/product-experiences"
 
 
 @pytest.fixture
@@ -152,8 +156,8 @@ def _catalog(client, admin, *, reference_size=(80, 90)):
     return product, version, draft, versions
 
 
-def _round_setup(benefits, *, reference_size=(80, 90)):
-    client, admin, owner, friend, enterprise, batch, _, _ = configure(benefits, 1, online=True)
+def _round_setup(benefits, *, reference_size=(80, 90), units=1):
+    client, admin, owner, friend, enterprise, batch, _, _ = configure(benefits, units, online=True)
     path = f"/api/enterprises/{enterprise}/benefit-purchases/{batch}/issues"
     issued = send(
         client,
@@ -896,6 +900,155 @@ def test_preview_limit_and_failure_return_the_reserved_slot(product_setup, monke
     assert receipt["remaining_benefit_count"] == 0
     with _database() as db:
         assert db.get(BenefitBalance, balance).used_count == 1
+
+
+# [新增] 覆盖自动扣次、跨次恢复、旧接口隔离和成图清理。
+def test_automatic_previews_resume_settle_once_and_expire_output(product_setup, monkeypatch):
+    client, _, owner, friend, legacy, balance_id, _, product, version, *_ = _round_setup(
+        product_setup
+    )
+    monkeypatch.setattr(get_settings(), "product_experience_preview_limit", 2)
+    monkeypatch.setattr(get_settings(), "product_experience_output_retention_days", 3)
+    data = _png("green", (720, 960))
+    auth = send(
+        client, "POST", f"{AUTOMATIC}/photo-upload-authorizations", owner,
+        {"filename": "person.png", "content_type": "image/png", "size_bytes": len(data)},
+        expected=201,
+    )
+    assert client.put(auth["upload_url"], content=data, headers=auth["required_headers"]).is_success
+    photo = send(client, "POST", f"{EXPERIENCES}/photos/{auth['photo_id']}/complete", owner)
+    body = {"photo_id": photo["photo_id"], "product_id": product, "product_version_id": version}
+    quota = send(client, "GET", f"{AUTOMATIC}/quota", owner)
+    assert (quota["remaining_benefit_count"], quota["preview_remaining"]) == (1, None)
+    key = uuid4()
+    first = send(client, "POST", f"{AUTOMATIC}/previews", owner, body, expected=202, key=key)
+    assert first["quota"]["preview_pending"] == 1
+    _run_worker()
+    path = f"{AUTOMATIC}/previews/{first['preview_id']}"
+    ready = send(client, "GET", path, owner)
+    assert (ready["status"], ready["width_px"], ready["height_px"]) == ("succeeded", 720, 960)
+    assert client.get(ready["preview_url"]).is_success
+    assert ready["quota"]["preview_used"] == 1
+    assert send(client, "GET", f"{AUTOMATIC}/quota", owner) == ready["quota"]
+    send(client, "GET", path, friend, expected=404)
+    second = send(client, "POST", f"{AUTOMATIC}/previews", owner, body, expected=202, key=uuid4())
+    pending = send(
+        client, "POST", f"{AUTOMATIC}/previews", owner, body, expected=409, key=uuid4()
+    )
+    assert pending["code"] == "preview_slots_pending"
+    assert pending["quota"]["preview_pending"] == 1
+    legacy_path = f"{EXPERIENCES}/rounds/{legacy['round_id']}/previews"
+    assert send(
+        client, "POST", legacy_path, owner, {**body, "mode": "try_on"}, expected=409, key=uuid4()
+    )["code"] == "benefit_quota_exhausted"
+    _run_worker()
+    replay = send(client, "POST", f"{AUTOMATIC}/previews", owner, body, key=key)
+    assert replay["preview_id"] == first["preview_id"]
+    assert replay["quota"]["remaining_benefit_count"] == 0
+    assert replay["quota"]["preview_remaining"] is None
+    assert send(
+        client, "POST", f"{AUTOMATIC}/previews", owner, body, expected=409, key=uuid4()
+    )["code"] == "benefit_quota_exhausted"
+    assert send(
+        client, "POST", f"{AUTOMATIC}/previews", owner,
+        {**body, "mode": "scene_composite"}, expected=409, key=key,
+    )["code"] == "idempotency_conflict"
+    listing = send(client, "GET", f"{AUTOMATIC}/previews?status=succeeded&page_size=1", owner)
+    assert (listing["total"], listing["items"][0]["preview_id"]) == (2, second["preview_id"])
+    with _database() as db:
+        with db.begin():
+            balance = db.get(BenefitBalance, balance_id)
+            assert (balance.reserved_count, balance.used_count) == (0, 1)
+            order = db.scalar(select(BenefitServiceOrder))
+            assert order.status == "completed"
+            events = db.scalars(select(BenefitOrderEvent).order_by(BenefitOrderEvent.id)).all()
+            assert [(event.action, event.used_delta) for event in events] == [
+                ("create", 0), ("start", 0), ("complete", 1),
+            ]
+            assert db.scalar(select(ProductExperienceResult.id)) is None
+            job = db.get(ProductExperiencePreview, first["preview_id"])
+            asset = db.get(MediaAsset, job.output_asset_id)
+            assert asset.purge_after - job.finished_at == timedelta(days=3)
+            asset.purge_after = now_utc() - timedelta(seconds=1)
+        _, deleted = product_experience_worker.cleanup_product_experiences(
+            db, ObjectStorageService("http://testserver")
+        )
+        assert deleted == 1
+    cleaned = send(client, "GET", path, owner)
+    assert cleaned["status"] == "succeeded"
+    assert cleaned["preview_url"] is None and cleaned["quota"]["remaining_benefit_count"] == 0
+
+
+def test_automatic_round_expiry_releases_reservation_and_keeps_success(product_setup, monkeypatch):
+    client, _, owner, _, _, balance_id, photo, product, version, *_ = _round_setup(product_setup)
+    monkeypatch.setattr(get_settings(), "product_experience_preview_limit", 3)
+    body = {"photo_id": photo, "product_id": product, "product_version_id": version}
+    first = send(client, "POST", f"{AUTOMATIC}/previews", owner, body, expected=202, key=uuid4())
+    _run_worker()
+    queued = send(client, "POST", f"{AUTOMATIC}/previews", owner, body, expected=202, key=uuid4())
+    with _database() as db:
+        with db.begin():
+            row = db.scalar(
+                select(ProductExperienceRound).where(ProductExperienceRound.billing_mode == "automatic")
+            )
+            row.expires_at = now_utc() - timedelta(seconds=1)
+            grant = db.get(BenefitGrant, db.get(BenefitBalance, balance_id).grant_id)
+            grant.claimed_at = grant.valid_from = now_utc() - timedelta(days=1)
+            grant.valid_until = row.expires_at
+        assert product_experience_worker.cleanup_product_experiences(
+            db, ObjectStorageService("http://testserver")
+        )[0] == 1
+        balance = db.get(BenefitBalance, balance_id)
+        assert (balance.reserved_count, balance.used_count) == (0, 0)
+        assert db.scalar(select(BenefitServiceOrder.id)) is None
+    ready = send(client, "GET", f"{AUTOMATIC}/previews/{first['preview_id']}", owner)
+    assert ready["status"] == "succeeded" and client.get(ready["preview_url"]).is_success
+    assert ready["quota"]["remaining_benefit_count"] == 0
+    assert ready["quota"]["preview_used"] == 0
+    cancelled = send(client, "GET", f"{AUTOMATIC}/previews/{queued['preview_id']}", owner)
+    assert cancelled["status"] == "cancelled"
+
+
+def test_automatic_quota_selects_earliest_balance_and_failed_slot_is_reusable(
+    product_setup, monkeypatch
+):
+    client, admin, owner, _, _, first_balance, photo, product, version, *_ = _round_setup(
+        product_setup, units=2
+    )
+    issued = send(
+        client, "POST", "/api/enterprises/1/benefit-purchases/1/issues", admin,
+        {"items": [{"recipient_phone": "13800000002"}]}, expected=201, key=uuid4(),
+    )
+    grant_id = issued["items"][0]["grant_id"]
+    grant = send(
+        client, "POST", f"{USER}/benefit-claims", owner, {"grant_id": grant_id}, expected=201
+    )
+    early_balance = grant["cards"][0]["balance_id"]
+    with _database() as db:
+        with db.begin():
+            db.get(BenefitGrant, grant_id).valid_until = now_utc() + timedelta(days=1)
+    monkeypatch.setattr(get_settings(), "product_experience_preview_limit", 1)
+    body = {"photo_id": photo, "product_id": product, "product_version_id": version}
+    path = f"{AUTOMATIC}/previews"
+    failed = send(client, "POST", path, owner, body, expected=202, key=uuid4())
+    with monkeypatch.context() as patch:
+        def reject(*_args):
+            raise HTTPException(422, "模拟图片处理失败")
+
+        patch.setattr(product_experience_worker, "_mock_images", reject)
+        _run_worker()
+    status = send(client, "GET", f"{path}/{failed['preview_id']}", owner)
+    assert status["status"] == "failed"
+    assert (status["quota"]["remaining_benefit_count"], status["quota"]["preview_remaining"]) == (2, 1)
+    send(client, "POST", path, owner, body, expected=202, key=uuid4())
+    _run_worker()
+    send(client, "POST", path, owner, body, expected=202, key=uuid4())
+    with _database() as db:
+        early = db.get(BenefitBalance, early_balance)
+        later = db.get(BenefitBalance, first_balance)
+        assert (early.used_count, early.reserved_count, later.used_count, later.reserved_count) == (
+            1, 0, 0, 1
+        )
 
 
 def test_image_validation_and_expired_round_cleanup(product_setup, monkeypatch):

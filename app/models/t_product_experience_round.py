@@ -21,6 +21,10 @@ class ProductExperienceRound(AuditFields, Base):
         CheckConstraint(
             "status IN ('open', 'completed', 'expired')", name="ck_product_experience_round_status"
         ),
+        # [新增] 两种入口共享余额，轮次各自遵循其核销规则。
+        CheckConstraint(
+            "billing_mode IN ('confirm', 'automatic')", name="ck_product_round_billing_mode"
+        ),
         CheckConstraint(
             "preview_limit > 0 AND preview_used >= 0 AND preview_reserved >= 0 "
             "AND preview_used + preview_reserved <= preview_limit",
@@ -35,8 +39,15 @@ class ProductExperienceRound(AuditFields, Base):
         Index(
             "uq_product_experience_round_open",
             "balance_id",
+            "billing_mode",
             unique=True,
             postgresql_where=text("status = 'open'"),
+        ),
+        Index(
+            "uq_product_round_automatic_owner",
+            "owner_user_id",
+            unique=True,
+            postgresql_where=text("status = 'open' AND billing_mode = 'automatic'"),
         ),
         Index("idx_product_experience_round_owner", "owner_user_id", "id"),
         Index(
@@ -60,6 +71,10 @@ class ProductExperienceRound(AuditFields, Base):
         ForeignKey("t_benefit_balance.id", ondelete="RESTRICT"),
         nullable=False,
         comment="本轮关联的权益余额 ID",
+    )
+    billing_mode = Column(
+        String(12), nullable=False, server_default=text("'confirm'"),
+        comment="扣次方式：confirm 确认作品时扣次，automatic 成功次数达标后自动扣次",
     )
     status = Column(
         String(20),

@@ -103,7 +103,10 @@ def require_quota(balance, grant, now):
 def get_round(ctx, round_id, *, lock=False):
     model = ProductExperienceRound
     query = select(model).where(
-        model.id == round_id, model.owner_user_id == ctx.actor_id, model.is_del.is_(False)
+        model.id == round_id,
+        model.owner_user_id == ctx.actor_id,
+        model.is_del.is_(False),
+        model.billing_mode == "confirm",
     )
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
@@ -160,6 +163,19 @@ def close_round(db, row, status, now, actor=None) -> None:
             updated_at=now,
         )
     )
+    # [新增] 自动扣次成图有独立的文件保留期，过期轮次只释放权益。
+    if row.billing_mode == "automatic":
+        if status == "expired":
+            balance = db.get(BenefitBalance, row.balance_id, with_for_update=True)
+            balance.reserved_count -= 1
+            balance.updated_at, balance.updated_by = now, actor
+    else:
+        _schedule_legacy_image_cleanup(db, row, now)
+    row.status, row.closed_at, row.preview_reserved = status, now, 0
+    row.updated_at, row.updated_by = now, actor
+
+
+def _schedule_legacy_image_cleanup(db, row, now):
     # 保留已经确认的图片，其他成功预览在轮次关闭后进入清理期。
     previews = select(ProductExperiencePreview.preview_asset_id).where(
         ProductExperiencePreview.round_id == row.id
@@ -176,8 +192,6 @@ def close_round(db, row, status, now, actor=None) -> None:
         )
         .values(purge_after=now + timedelta(hours=1))
     )
-    row.status, row.closed_at, row.preview_reserved = status, now, 0
-    row.updated_at, row.updated_by = now, actor
 
 
 def preview_view(round_row, preview, now, *, storage=None, asset=None):
@@ -194,6 +208,87 @@ def preview_view(round_row, preview, now, *, storage=None, asset=None):
     return view
 
 
+# [新增] 两个上传入口共用私有对象授权，自动扣次照片按用户存放。
+def authorize_person_photo(ctx, storage, body, *, round_row=None):
+    target = product_storage(storage)
+    if target.sts is not None and not get_settings().product_experience_private_oss_uploads_enabled:
+        raise BenefitError(503, "photo_storage_not_private", "人物原照存储尚未启用私有上传")
+    if target.sts is None:
+        return authorize_upload(ctx, target, body, PERSON_IMAGE, round_row=round_row)
+    # [修改] 临时原照按用户和轮次归档，方便过期清理和轮内复用。
+    return authorize_upload(
+        ctx,
+        target,
+        body,
+        PERSON_IMAGE,
+        round_row=round_row,
+        namespace=PERSON_UPLOAD_PREFIX,
+        scope=f"{round_row.id}/" if round_row is not None else "automatic/",
+    )
+
+
+def preview_fingerprint(body):
+    values = body.model_dump()
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+# [??] ?????????????????????????
+def queue_preview(ctx, row, idem, body, digest, now):
+    provider = require_provider()
+    if provider == aliyun_try_on.PROVIDER and body.mode != "try_on":
+        raise conflict("product_mode_unavailable", "阿里云试穿当前只支持服装试穿")
+    photo = owned_image(ctx, body.photo_id, PERSON_IMAGE, lock=True)
+    if photo.upload_status not in CONFIRMED:
+        raise conflict("photo_not_ready", "请先确认人物照片上传")
+    if (
+        photo.object_key.startswith(f"{PERSON_UPLOAD_PREFIX}/")
+        and photo.purge_after is not None
+        and utc(photo.purge_after) <= now
+    ):
+        raise conflict("photo_expired", "人物原图已过期，请重新上传")
+    version = ctx.db.scalar(
+        public_products().where(ProductVersion.product_id == body.product_id)
+    )
+    if version is None:
+        raise missing()
+    if version.id != body.product_version_id:
+        raise conflict("product_version_changed", "产品已换版，请刷新后重试")
+    if body.mode not in version.generation_modes:
+        raise conflict("product_mode_unavailable", "该产品不支持所选生成方式")
+    references = [
+        asset.id
+        for link, asset in product_images(ctx.db, [version.id])[version.id]
+        if link.is_reference
+    ]
+    if not references:
+        raise conflict("product_image_not_ready", "产品参考图不可用")
+    preview = new_row(
+        ProductExperiencePreview,
+        ctx.actor_id,
+        round_id=row.id,
+        source_asset_id=photo.id,
+        product_version_id=version.id,
+        mode=body.mode,
+        provider_code=provider,
+        # [删除-旧] model_code="mock-v1",
+        model_code=aliyun_try_on.MODEL if provider == aliyun_try_on.PROVIDER else "mock-v1",
+        idempotency_key=idem,
+        request_fingerprint=digest,
+        # [修改] 同步付费调用结果不明时，由用户发起新的预览。
+        max_attempts=1 if provider == aliyun_try_on.PROVIDER else 2,
+        next_attempt_at=now,
+        generation_options={
+            "reference_asset_ids": references,
+            "preserve_pose_and_scene": True,
+        },
+    )
+    row.preview_reserved += 1
+    stamp(row, ctx.actor_id)
+    ctx.db.add(preview)
+    flush_unique(ctx.db)
+    return preview
+
+
 class ProductExperienceService:
     def open_round(self, ctx, balance_id):
         with ctx.db.begin():
@@ -203,6 +298,7 @@ class ProductExperienceService:
                 select(ProductExperienceRound).where(
                     ProductExperienceRound.balance_id == balance_id,
                     ProductExperienceRound.status == "open",
+                    ProductExperienceRound.billing_mode == "confirm",
                 )
             )
             if row is not None:
@@ -261,25 +357,10 @@ class ProductExperienceService:
             now = now_utc()
             require_open(row, now)
             require_quota(*balance_for(ctx, row.balance_id), now)
-            target = product_storage(storage)
-            if target.sts is None:
-                return authorize_upload(ctx, target, body, PERSON_IMAGE, round_row=row)
-            if not get_settings().product_experience_private_oss_uploads_enabled:
-                raise BenefitError(503, "photo_storage_not_private", "人物原照存储尚未启用私有上传")
-            # [修改] 临时原照按用户和轮次归档，方便过期清理和轮内复用。
-            return authorize_upload(
-                ctx,
-                target,
-                body,
-                PERSON_IMAGE,
-                round_row=row,
-                namespace=PERSON_UPLOAD_PREFIX,
-                scope=f"{row.id}/",
-            )
+            return authorize_person_photo(ctx, storage, body, round_row=row)
 
     def submit(self, ctx, round_id, idem, body):
-        values = body.model_dump()
-        digest = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+        digest = preview_fingerprint(body)
         with ctx.db.begin():
             row = get_round(ctx, round_id, lock=True)
             now = now_utc()
@@ -302,58 +383,7 @@ class ProductExperienceService:
                     "本轮预览次数已用完",
                     extra={"preview_remaining": 0},
                 )
-            provider = require_provider()
-            if provider == aliyun_try_on.PROVIDER and body.mode != "try_on":
-                raise conflict("product_mode_unavailable", "阿里云试穿当前只支持服装试穿")
-            photo = owned_image(ctx, body.photo_id, PERSON_IMAGE, lock=True)
-            if photo.upload_status not in CONFIRMED:
-                raise conflict("photo_not_ready", "请先确认人物照片上传")
-            if (
-                photo.object_key.startswith(f"{PERSON_UPLOAD_PREFIX}/")
-                and photo.purge_after is not None
-                and utc(photo.purge_after) <= now
-            ):
-                raise conflict("photo_expired", "人物原图已过期，请重新上传")
-            version = ctx.db.scalar(
-                public_products().where(ProductVersion.product_id == body.product_id)
-            )
-            if version is None:
-                raise missing()
-            if version.id != body.product_version_id:
-                raise conflict("product_version_changed", "产品已换版，请刷新后重试")
-            if body.mode not in version.generation_modes:
-                raise conflict("product_mode_unavailable", "该产品不支持所选生成方式")
-            references = [
-                asset.id
-                for link, asset in product_images(ctx.db, [version.id])[version.id]
-                if link.is_reference
-            ]
-            if not references:
-                raise conflict("product_image_not_ready", "产品参考图不可用")
-            preview = new_row(
-                ProductExperiencePreview,
-                ctx.actor_id,
-                round_id=row.id,
-                source_asset_id=photo.id,
-                product_version_id=version.id,
-                mode=body.mode,
-                provider_code=provider,
-                # [删除-旧] model_code="mock-v1",
-                model_code=aliyun_try_on.MODEL if provider == aliyun_try_on.PROVIDER else "mock-v1",
-                idempotency_key=idem,
-                request_fingerprint=digest,
-                # [修改] 同步付费调用结果不明时，由用户发起新的预览。
-                max_attempts=1 if provider == aliyun_try_on.PROVIDER else 2,
-                next_attempt_at=now,
-                generation_options={
-                    "reference_asset_ids": references,
-                    "preserve_pose_and_scene": True,
-                },
-            )
-            row.preview_reserved += 1
-            stamp(row, ctx.actor_id)
-            ctx.db.add(preview)
-            flush_unique(ctx.db)
+            preview = queue_preview(ctx, row, idem, body, digest, now)
             return preview_view(row, preview, now), True
 
     def preview(self, ctx, storage, round_id, preview_id):

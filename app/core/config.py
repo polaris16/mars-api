@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     # Mock 用于产品体验联调，正式环境默认关闭生成。
     # [删除-旧] product_experience_provider: Literal["disabled", "mock"] = "disabled"
     product_experience_provider: Literal["disabled", "mock", "aliyun_aidge"] = "disabled"
+    # [新增] 自动扣次轮次额度与临时成图保留期。
+    product_experience_preview_limit: int = Field(default=20, ge=1, le=32767)
+    product_experience_output_retention_days: int = Field(default=7, ge=1, le=365)
     product_experience_storage_target: str = ""
     product_experience_private_oss_uploads_enabled: bool = False
     product_experience_demo_prefix: str = Field(

@@ -110,10 +110,13 @@ def decode_source_image(data: bytes, content_type: str, purpose: str) -> Image.I
     return decode_image(data, content_type)
 
 
-def image_link(asset, storage) -> dict:
+def image_link(asset, storage, *, max_ttl=None) -> dict:
     if asset.is_del or asset.upload_status not in CONFIRMED:
         raise missing()
     ttl = get_settings().object_storage_read_ttl_seconds
+    # [新增] 临时成图签名不能超过文件保留时间。
+    if max_ttl is not None:
+        ttl = min(ttl, max_ttl)
     return {
         # [删除-旧] "image_url": storage.create_read_url(asset.object_key, ttl),
         "image_url": storage.for_asset(asset).create_read_url(asset.object_key, ttl),

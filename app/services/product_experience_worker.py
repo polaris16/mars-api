@@ -10,10 +10,11 @@ from PIL import Image, ImageDraw
 from sqlalchemy import and_, or_, select
 
 from app.core.config import get_settings
-from app.models import MediaAsset, ProductExperiencePreview, ProductExperienceRound
+from app.models import MediaAsset, ProductExperiencePreview, ProductExperienceRound, User
 from app.services import aliyun_try_on
 from app.services.benefit_common import new_row, now_utc, utc
 from app.services.product_experience import close_round, round_status
+from app.services.product_experience_quota import AUTO, settle_automatic_round
 from app.services.product_experience_demo import (
     DEMO_PERSON_DIGEST,
     DEMO_PRODUCTS,
@@ -130,7 +131,7 @@ def _inputs(db, claim):
         run = _locked_run(db, claim)
         if run is None:
             return None
-        _, job, _ = run
+        round_row, job, _ = run
         photo = db.get(MediaAsset, job.source_asset_id)
         references = job.generation_options["reference_asset_ids"]
         reference = db.get(MediaAsset, references[0]) if references else None
@@ -145,7 +146,7 @@ def _inputs(db, claim):
         # 只携带 Worker 所需的对象元数据跨事务读取。
         db.expunge(photo)
         db.expunge(reference)
-        return photo, reference, job.provider_code, job.mode
+        return photo, reference, job.provider_code, job.mode, round_row.billing_mode
 
 
 def _mock_images(photo, reference, storage, mode):
@@ -202,7 +203,9 @@ def _stage_objects(db, storage, claim, images):
             return None
         round_row, job, now = run
         rows = []
-        for name, (data, _) in zip(("preview", "output"), images, strict=True):
+        # [新增] 新版只写完整成图，旧版保留小图及完整图。
+        names = ("output",) if round_row.billing_mode == AUTO else ("preview", "output")
+        for name, (data, _) in zip(names, images, strict=True):
             # [修改] 用户生成图单独保留，和临时原照使用不同目录。
             key = (
                 f"{PRODUCT_RESULT_PREFIX}/{round_row.owner_user_id}/jobs/"
@@ -233,23 +236,41 @@ def _stage_objects(db, storage, claim, images):
 
 def _publish(db, claim, staged, images, provider_request_id=None):
     with db.begin():
+        # [新增] 核销要写入用户外键，先锁用户，再锁轮次和余额，与 App 提交顺序一致。
+        round_model = ProductExperienceRound
+        db.execute(
+            select(User.id)
+            .join(round_model, round_model.owner_user_id == User.id)
+            .where(round_model.id == claim[1], round_model.billing_mode == AUTO)
+            .with_for_update(of=User)
+        )
         run = _locked_run(db, claim)
         if run is None:
             return
         round_row, job, now = run
+        # [新增] 自动扣次成图从生成成功起计时，轮次关闭后仍可下载。
+        keep_until = (
+            now + timedelta(days=get_settings().product_experience_output_retention_days)
+            if round_row.billing_mode == AUTO
+            else utc(round_row.expires_at) + PURGE_GRACE
+        )
         for (asset_id, _), (data, dimensions) in zip(staged, images, strict=True):
             row = db.get(MediaAsset, asset_id, with_for_update=True)
             row.upload_status, row.uploaded_at, row.updated_at = "uploaded", now, now
             row.size_bytes, row.content_sha256 = len(data), hashlib.sha256(data).hexdigest()
             row.width_px, row.height_px = dimensions
-            row.purge_after = utc(round_row.expires_at) + PURGE_GRACE
-        job.preview_asset_id, job.output_asset_id = staged[0][0], staged[1][0]
+            # [删除-旧] row.purge_after = utc(round_row.expires_at) + PURGE_GRACE
+            row.purge_after = keep_until
+        # [删除-旧] job.preview_asset_id, job.output_asset_id = staged[0][0], staged[1][0]
+        job.preview_asset_id, job.output_asset_id = staged[0][0], staged[-1][0]
         job.provider_job_id = provider_request_id
         job.status, job.finished_at, job.updated_at = "succeeded", now, now
         job.lease_token = job.lease_until = None
         round_row.preview_reserved -= 1
         round_row.preview_used += 1
         round_row.updated_at = now
+        if round_row.billing_mode == AUTO and round_row.preview_used == round_row.preview_limit:
+            settle_automatic_round(db, round_row, job, now)
 
 
 def _handle_failure(db, claim, retryable):
@@ -282,7 +303,7 @@ def run_next_preview(db, storage) -> bool:
         inputs = _inputs(db, claim)
         if inputs is None:
             return True
-        photo, reference, provider, mode = inputs
+        photo, reference, provider, mode, billing_mode = inputs
         output_storage = storage.for_asset(photo) if photo.storage_target_code else storage
         if (
             output_storage.sts is not None
@@ -301,6 +322,8 @@ def run_next_preview(db, storage) -> bool:
             images = _try_on_images(data)
         else:
             raise HTTPException(503, detail="处理提供方未配置")
+        if billing_mode == AUTO:
+            images = [images[-1]]
         if any(len(data) > MAX_UPLOAD_BYTES for data, _ in images):
             raise HTTPException(422, detail="生成图超出处理上限")
         staged = _stage_objects(db, output_storage, claim, images)

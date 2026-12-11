@@ -13,6 +13,24 @@ from sqlalchemy import Column, Integer, MetaData, Table, create_engine, inspect
 from app.models import Base
 
 
+def test_automatic_product_round_migration_keeps_legacy_rounds_and_releases_on_downgrade():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261210_03:20261211_01", sql=True)
+    sql = output.getvalue()
+    assert "billing_mode VARCHAR(12) DEFAULT 'confirm' NOT NULL" in sql
+    assert "(balance_id, billing_mode) WHERE status = 'open'" in sql
+    assert "(owner_user_id) WHERE status = 'open' AND billing_mode = 'automatic'" in sql
+    output.seek(0)
+    output.truncate(0)
+    command.downgrade(config, "20261211_01:20261210_03", sql=True)
+    sql = output.getvalue()
+    assert "reserved_count = balance.reserved_count - 1" in sql
+    assert "preview.status IN ('queued', 'processing')" in sql
+    assert sql.index("SET status = 'expired'") < sql.index("DROP COLUMN billing_mode")
+
+
 def test_display_icon_revision_expands_the_original_icon_columns():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     output = StringIO()

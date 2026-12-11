@@ -111,6 +111,12 @@ class PreviewInput(BenefitInput):
     mode: Mode
 
 
+class AutomaticPreviewInput(PreviewInput):
+    """[新增] 换装任务由服务端选择权益，默认进行服装试穿。"""
+
+    mode: Mode = "try_on"
+
+
 class ConfirmInput(BenefitInput):
     preview_id: Id
 
@@ -219,6 +225,30 @@ class PreviewView(BaseModel):
     width_px: int | None = None
     height_px: int | None = None
     error_code: str | None = None
+
+
+class ProductExperienceQuota(BaseModel):
+    remaining_benefit_count: int
+    preview_limit: int
+    preview_used: int
+    preview_pending: int
+    preview_remaining: int | None
+    round_expires_at: datetime | None
+
+
+class AutomaticPreviewCard(BaseModel):
+    preview_id: int
+    status: PreviewStatus
+    preview_url: str | None = None
+    url_expires_at: datetime | None = None
+    output_available_until: datetime | None = None
+    width_px: int | None = None
+    height_px: int | None = None
+    error_code: str | None = None
+
+
+class AutomaticPreviewView(AutomaticPreviewCard):
+    quota: ProductExperienceQuota
 
 
 class RoundView(BaseModel):
