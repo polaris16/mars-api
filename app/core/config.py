@@ -97,6 +97,8 @@ class Settings(BaseSettings):
     product_experience_aliyun_endpoint: str = "aidge.cn-beijing.aliyuncs.com"
     product_experience_aliyun_access_key_id: str = ""
     product_experience_aliyun_access_key_secret: SecretStr = SecretStr("")
+    # [新增] 试穿模式由服务端控制，Plus 用于提高成图稳定性。
+    product_experience_aliyun_try_on_mode: Literal["lite", "plus"] = "plus"
     product_experience_aliyun_input_url_ttl_seconds: int = Field(default=600, ge=300, le=1800)
     product_experience_source_max_bytes: int = Field(default=20 * 1024 * 1024, gt=0)
     product_experience_source_max_pixels: int = Field(default=24_000_000, gt=0)

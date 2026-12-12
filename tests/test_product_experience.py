@@ -60,6 +60,7 @@ AUTOMATIC = "/api/v2/product-experiences"
 @pytest.fixture
 def product_setup(benefits, monkeypatch):
     monkeypatch.setattr(get_settings(), "product_experience_provider", "mock")
+    monkeypatch.setattr(get_settings(), "product_experience_aliyun_try_on_mode", "plus")
     monkeypatch.setattr(get_settings(), "product_experience_oss_integration_bypass", False)
     with _database() as db:
         engine = db.get_bind()
@@ -407,8 +408,10 @@ def test_aliyun_try_on_worker_sends_signed_urls_and_persists_one_generation(prod
 
     assert len(calls) == 2
     for request in calls:
-        assert set(request) == {"ModelImageUrl", "ClothImageUrl", "Resolution"}
+        assert set(request) == {"ModelImageUrl", "ClothImageUrl", "Resolution", "Mode", "TryonType"}
         assert request["Resolution"] == "1K"
+        assert request["Mode"] == "plus"
+        assert request["TryonType"] == "singletryon"
         assert request["ModelImageUrl"] != request["ClothImageUrl"]
         for field in ("ModelImageUrl", "ClothImageUrl"):
             parts = urlsplit(request[field])
@@ -876,6 +879,10 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
     assert len(sdk_calls) == 1
     assert object_key(sdk_calls[0]["ModelImageUrl"]) == key
     assert object_key(sdk_calls[0]["ClothImageUrl"]) == sample.reference_key
+    assert sdk_calls[0]["Mode"] == "plus"
+    assert sdk_calls[0]["TryonType"] == "singletryon"
+    assert sdk_calls[0]["Resolution"] == "1K"
+    assert "PoseTemplateUrl" not in sdk_calls[0] and "ModelTemplateUrl" not in sdk_calls[0]
     ready = send(client, "GET", f"{route}/{real_job['preview_id']}", owner)
     assert ready["status"] == "succeeded"
     assert object_key(ready["preview_url"]) in cloud_objects

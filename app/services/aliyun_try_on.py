@@ -206,6 +206,9 @@ def generate(
             model_image_url=_image_url(settings, storage, photo, temp_storage, cleanup),
             cloth_image_url=_image_url(settings, storage, reference, temp_storage, cleanup),
             resolution="1K",
+            # [新增] 单件换装沿用人物原图姿势，省略换模特和换姿势模板。
+            mode=settings.product_experience_aliyun_try_on_mode,
+            tryon_type="singletryon",
         )
         try:
             body = Client(config).ai_try_on(request).body
