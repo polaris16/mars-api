@@ -80,6 +80,10 @@ class UploadVerification:
         self._prepare()
         return self.storage.read_object(self.object_key, max_bytes, timeout)
 
+    def read_uploaded_object(self) -> tuple[bytes, str]:
+        self._prepare()
+        return self.storage.read_uploaded_object(self.object_key, self.expected_size)
+
     def _prepare(self) -> None:
         if self.regional:
             self.storage.prepare_uploaded_object(self.object_key, self.expected_size)

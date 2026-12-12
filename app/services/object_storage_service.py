@@ -476,6 +476,37 @@ class ObjectStorageService:
         """Read a bounded extractable text object without exposing a signed URL to clients."""
         return self.read_object(key, max_bytes, timeout)
 
+    # [新增] 图片确认从一次有界读取取得内容及存储记录的 MIME。
+    def read_uploaded_object(self, key: str, max_bytes: int) -> tuple[bytes, str]:
+        if self.mode == "mock":
+            path = self._local_path(key)
+            metadata_path = path.with_suffix(path.suffix + ".meta.json")
+            try:
+                content_type = json.loads(metadata_path.read_text(encoding="utf-8"))["content_type"]
+                with path.open("rb") as source:
+                    data = source.read(max_bytes + 1)
+            except FileNotFoundError:
+                raise HTTPException(409, "Mock 存储中未找到已上传文件") from None
+            if len(data) > max_bytes:
+                raise HTTPException(413, "上传文件超过已声明大小")
+            return data, content_type
+
+        url = self._presign("GET", key, 120)
+        try:
+            with urlopen(Request(url, method="GET"), timeout=30) as response:
+                content_type = response.headers.get("Content-Type", "")
+                data = response.read(max_bytes + 1)
+        except HTTPError as exc:
+            exc.close()
+            if exc.code == 404:
+                raise HTTPException(409, "OSS 中未找到已上传文件") from None
+            raise HTTPException(502, "对象存储校验失败") from None
+        except (URLError, TimeoutError, OSError, IncompleteRead):
+            raise HTTPException(502, "无法连接对象存储校验文件") from None
+        if len(data) > max_bytes:
+            raise HTTPException(413, "OSS 文件超过已声明大小")
+        return data, content_type
+
     # 图片校验复用受限媒体读取路径。
     def read_object(self, key: str, max_bytes: int, timeout: float) -> bytes:
         try:

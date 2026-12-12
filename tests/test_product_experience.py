@@ -715,6 +715,7 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
 
     cloud_objects = {}
     writes = []
+    reads = []
     sdk_calls = []
     target = {
         "mode": "s3", "provider": "aliyun_oss", "upload_authorization": "sts",
@@ -743,6 +744,7 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
             return BytesIO()
         if key not in cloud_objects:
             raise HTTPError(request.full_url, 404, "missing", {}, BytesIO())
+        reads.append(key)
         response = BytesIO(cloud_objects[key])
         response.headers = {"Content-Type": OUTPUT_TYPE}
         return response
@@ -831,8 +833,12 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
         "x-oss-object-acl": "private",
     }
     cloud_objects[key] = original
+    reads.clear()
     photo = send(client, "POST", f"{EXPERIENCES}/photos/{upload['photo_id']}/complete", owner)
     assert object_key(photo["image_url"]) == key
+    assert reads == [key]
+    replay = send(client, "POST", f"{EXPERIENCES}/photos/{upload['photo_id']}/complete", owner)
+    assert replay["photo_id"] == photo["photo_id"] and reads == [key]
     route = f"{EXPERIENCES}/rounds/{row['round_id']}/previews"
     payload = {
         "photo_id": photo["photo_id"], "product_id": product,

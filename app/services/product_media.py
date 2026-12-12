@@ -270,18 +270,21 @@ def complete_upload(ctx, asset_id: int, purpose: str, storage, *, include_link=T
     # if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
     #     raise conflict("image_content_changed", "图片在确认期间变化，请重新上传")
     # width, height = decode_image(data, content_type).size
-        # [修改] 产品和伙伴图片沿用严格 MIME 比较和二次读取校验。
+        # [删除-旧] 产品和伙伴图片沿用严格 MIME 比较和二次读取校验。
         # [删除-旧] verification = UploadVerification.from_asset(storage, row)
         verification = UploadVerification.from_asset(storage.for_asset(row), row)
         if verification.expected_size > source_image_limit(purpose):
             raise BenefitError(422, "invalid_image", "图片超过平台原图大小上限")
     # 对象通过不可覆盖的签名上传，网络和图片解码在事务外执行。
-    size, mime, digest, _ = verification.inspect()
+    # [删除-旧] size, mime, digest, _ = verification.inspect()
+    # [删除-旧] data = verification.read(verification.expected_size, 30)
+    # [删除-旧] if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+    # [删除-旧]     raise conflict("image_content_changed", "图片在确认期间变化，请重新上传")
+    # [新增] 同一份字节用于大小、摘要和解码校验，避免重复下载。
+    data, mime = verification.read_uploaded_object()
+    size, digest = len(data), hashlib.sha256(data).hexdigest()
     if not verification.matches_object(size, mime) or not verification.matches_digest(digest):
         raise BenefitError(422, "image_upload_mismatch", "上传文件与授权的类型、大小或摘要不符")
-    data = verification.read(verification.expected_size, 30)
-    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-        raise conflict("image_content_changed", "图片在确认期间变化，请重新上传")
     with decode_source_image(data, verification.content_type, purpose) as image:
         width, height = image.size
     with ctx.db.begin():
