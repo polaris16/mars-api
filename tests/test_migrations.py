@@ -13,6 +13,23 @@ from sqlalchemy import Column, Integer, MetaData, Table, create_engine, inspect
 from app.models import Base
 
 
+def test_product_price_migration_preserves_unpriced_versions():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    output = StringIO()
+    config.output_buffer = output
+    command.upgrade(config, "20261211_01:20261212_01", sql=True)
+    sql = output.getvalue()
+    column = Base.metadata.tables["t_product_version"].c.price_minor
+    assert "ADD COLUMN price_minor BIGINT;" in sql
+    assert f"COMMENT ON COLUMN t_product_version.price_minor IS '{column.comment}'" in sql
+    assert "CHECK (price_minor >= 0)" in sql
+    output.seek(0)
+    output.truncate()
+    command.downgrade(config, "20261212_01:20261211_01", sql=True)
+    sql = output.getvalue()
+    assert sql.index("DROP CONSTRAINT ck_product_version_price_minor") < sql.index("DROP COLUMN price_minor")
+
+
 def test_automatic_product_round_migration_keeps_legacy_rounds_and_releases_on_downgrade():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     output = StringIO()

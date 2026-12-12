@@ -156,6 +156,32 @@ def _catalog(client, admin, *, reference_size=(80, 90)):
     return product, version, draft, versions
 
 
+# [新增] 验证价格跟随发布版本，旧运营端可以继续保存草稿。
+def test_product_display_price_follows_published_version(product_setup):
+    client, admin, owner, *_ = configure(product_setup, 1, online=True)
+    product, _, draft, versions = _catalog(client, admin)
+    listing = "/api/products?sort=default&paginate=true&page=1&page_size=20"
+    item, = send(client, "GET", listing, owner)["items"]
+    assert item["price_minor"] is None and item["currency"] == "CNY"
+
+    for invalid in (-1, 2**63, 28900.5, "28900", True):
+        send(client, "POST", versions, admin, {**draft, "price_minor": invalid}, expected=422)
+    priced = send(client, "POST", versions, admin, {**draft, "price_minor": 28900}, expected=201)
+    version = f"{versions}/{priced['product_version_id']}"
+    assert send(client, "PUT", version, admin, draft)["price_minor"] == 28900
+    assert send(client, "PUT", version, admin, {**draft, "price_minor": None})["price_minor"] is None
+    assert send(client, "PUT", version, admin, {**draft, "price_minor": 0})["price_minor"] == 0
+    send(client, "PUT", version, admin, {**draft, "price_minor": 28900})
+    assert send(client, "GET", listing, owner)["items"][0]["price_minor"] is None
+    send(client, "POST", f"{version}/publish", admin)
+
+    card, = send(client, "GET", listing, owner)["items"]
+    detail = send(client, "GET", f"/api/products/{product}", owner)
+    for result in (card, detail):
+        assert result["product_version_id"] == priced["product_version_id"]
+        assert (result["price_minor"], result["currency"]) == (28900, "CNY")
+
+
 def _round_setup(benefits, *, reference_size=(80, 90), units=1):
     client, admin, owner, friend, enterprise, batch, _, _ = configure(benefits, units, online=True)
     path = f"/api/enterprises/{enterprise}/benefit-purchases/{batch}/issues"
@@ -853,6 +879,48 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
         asset.purge_after = now_utc() - timedelta(seconds=1)
     expired = send(client, "POST", route, owner, payload, expected=409, key=uuid4())
     assert expired["code"] == "photo_expired"
+
+
+def test_v2_portrait_upload_requires_native_oss_signature_for_aliyun(product_setup, monkeypatch):
+    client, admin, owner, *_ = configure(product_setup, 1, online=True)
+    settings = get_settings()
+    endpoint = "https://oss-rg-china-mainland.aliyuncs.com"
+    monkeypatch.setattr(settings, "object_storage_mode", "s3")
+    monkeypatch.setattr(settings, "object_storage_provider", "s3")
+    monkeypatch.setattr(settings, "object_storage_endpoint_url", endpoint)
+    monkeypatch.setattr(settings, "object_storage_bucket", "test-product")
+    monkeypatch.setattr(settings, "object_storage_access_key_id", "test-id")
+    monkeypatch.setattr(settings, "object_storage_secret_access_key", SecretStr("test-secret"))
+    monkeypatch.setattr(settings, "object_storage_v2_targets", SecretStr("{}"))
+    monkeypatch.setattr(settings, "object_storage_v2_aliyun_target_code", None)
+    path = f"{AUTOMATIC}/photo-upload-authorizations"
+    photo = {"filename": "person.jpg", "content_type": "image/jpeg", "size_bytes": 512}
+    assert send(client, "POST", path, owner, photo, expected=503)["code"] == (
+        "product_oss_target_required"
+    )
+
+    monkeypatch.setattr(settings, "object_storage_v2_aliyun_target_code", "aliyun-test")
+    monkeypatch.setattr(settings, "object_storage_aliyun_oss_endpoint_url", endpoint)
+    monkeypatch.setattr(settings, "object_storage_aliyun_oss_region", "rg-china-mainland")
+    monkeypatch.setattr(settings, "object_storage_aliyun_oss_bucket", "test-product")
+    monkeypatch.setattr(settings, "object_storage_aliyun_access_key_id", "test-id")
+    monkeypatch.setattr(settings, "object_storage_aliyun_access_key_secret", SecretStr("test-secret"))
+    monkeypatch.setattr(settings, "object_storage_aliyun_sts_role_arn", "acs:ram::123:role/test")
+    monkeypatch.setattr(settings, "product_experience_private_oss_uploads_enabled", False)
+    assert send(client, "POST", path, owner, photo, expected=503)["code"] == "photo_storage_not_private"
+
+    monkeypatch.setattr(settings, "product_experience_private_oss_uploads_enabled", True)
+    monkeypatch.setattr(oss2.Bucket, "get_bucket_versioning", lambda self: SimpleNamespace(status=None))
+    upload = send(client, "POST", path, owner, photo, expected=201)
+    url = urlsplit(upload["upload_url"])
+    assert url.hostname == "test-product.oss-rg-china-mainland.aliyuncs.com"
+    assert url.path.startswith(f"/{PERSON_UPLOAD_PREFIX}/") and "x-oss-signature=" in url.query
+    assert upload["required_headers"] == {
+        "Content-Type": "image/jpeg", "x-oss-forbid-overwrite": "true", "x-oss-object-acl": "private",
+    }
+    with _database() as db:
+        asset = db.get(MediaAsset, upload["photo_id"])
+        assert asset.storage_target_code == "aliyun-test"
 
 
 def test_preview_limit_and_failure_return_the_reserved_slot(product_setup, monkeypatch):

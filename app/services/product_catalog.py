@@ -74,7 +74,8 @@ def _version_view(row, images, storage, *, include_details=False):
     refs = [{**display(ref, IMAGE_FIELDS), **image_link(asset, storage)} for ref, asset in images]
     result = {
         "product_version_id": row.id,
-        **display(row, "product_id name category_id generation_modes"),
+        # [删除-旧] **display(row, "product_id name category_id generation_modes"),
+        **display(row, "product_id name category_id generation_modes price_minor"),
         "cover": next((ref for ref in refs if ref["is_cover"]), None),
     }
     if include_details:
@@ -263,6 +264,9 @@ class ProductCatalogService:
                 row = self._version(ctx, product_id, version_id)
                 if row.status != "draft":
                     raise conflict("product_not_draft", "仅草稿可以修改")
+                # [新增] 兼容旧运营端省略价格，显式传 null 才清空。
+                if "price_minor" not in body.model_fields_set:
+                    fields.pop("price_minor")
                 for key, value in fields.items():
                     setattr(row, key, value)
                 stamp(row, ctx.actor_id)

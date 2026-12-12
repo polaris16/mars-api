@@ -3,6 +3,7 @@
 import hashlib
 from datetime import timedelta
 from io import BytesIO
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -45,12 +46,35 @@ PERSON_UPLOAD_PREFIX = f"{PERSON_ORIGINAL_PREFIX}/uploads"
 PERSON_RETENTION_DAYS = 7
 
 
+def is_aliyun_oss(provider: str, endpoint: str | None) -> bool:
+    host = urlsplit(endpoint or "").hostname or ""
+    return provider in {"aliyuncs", "aliyun_oss"} or (
+        host.endswith(".aliyuncs.com") and host.split(".")[-3].startswith("oss-")
+    )
+
+
+def product_storage_code(settings) -> str | None:
+    explicit = settings.object_storage_meike_target_code or settings.product_experience_storage_target
+    if explicit:
+        return explicit
+    if settings.object_storage_mode == "s3" and is_aliyun_oss(
+        settings.object_storage_provider, settings.object_storage_endpoint_url
+    ):
+        return settings.object_storage_v2_aliyun_target_code
+    return None
+
+
 def product_storage(storage):
-    """优先使用统一图像目标，兼容已有的产品体验目标配置。"""
-    settings = get_settings()
+    """优先使用统一图像目标，阿里云对象必须通过原生签名定位。"""
     # [删除-旧] target = get_settings().product_experience_storage_target
-    target = settings.object_storage_meike_target_code or settings.product_experience_storage_target
-    return storage.for_target(target or None)
+    # [删除-旧] target = settings.object_storage_meike_target_code or settings.product_experience_storage_target
+    # [删除-旧] return storage.for_target(target or None)
+    target = storage.for_target(product_storage_code(get_settings()))
+    if target.mode == "s3" and target.sts is None and is_aliyun_oss(target.provider, target.endpoint):
+        raise BenefitError(
+            503, "product_oss_target_required", "阿里云产品图片需要配置原生 OSS 存储目标"
+        )
+    return target
 
 
 def decode_image(

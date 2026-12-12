@@ -23,6 +23,7 @@ class ProductVersion(AuditFields, Base):
     __table_args__ = (
         UniqueConstraint("product_id", "version_no", name="uq_product_version_number"),
         CheckConstraint("version_no > 0", name="ck_product_version_number"),
+        CheckConstraint("price_minor >= 0", name="ck_product_version_price_minor"),
         CheckConstraint(
             "status IN ('draft', 'published', 'retired')", name="ck_product_version_status"
         ),
@@ -64,6 +65,8 @@ class ProductVersion(AuditFields, Base):
     )
     name = Column(String(150), nullable=False, comment="该版本产品名称")
     description = Column(Text, comment="产品说明")
+    # [新增] 发布版本固定展示价格，空值表示尚未定价。
+    price_minor = Column(BigInteger, comment="商品展示价格，单位为人民币分，空值表示未定价")
     attributes = Column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb"), comment="品类属性 JSON 对象"
     )

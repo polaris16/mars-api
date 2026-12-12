@@ -67,6 +67,7 @@ class ProductVersionInput(BenefitInput):
     category_id: Id
     name: Annotated[str, StringConstraints(min_length=1, max_length=150)]
     description: Annotated[str, StringConstraints(max_length=5000)] | None = None
+    price_minor: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)] | None = None
     attributes: dict[str, JsonValue] = Field(default_factory=dict)
     generation_modes: list[Mode] = Field(default_factory=list, max_length=2)
     images: list[ProductImageInput] = Field(default_factory=list, max_length=30)
@@ -173,6 +174,8 @@ class ProductCard(BaseModel):
     name: str
     category_id: int
     generation_modes: list[Mode]
+    price_minor: int | None
+    currency: Literal["CNY"] = "CNY"
     cover: ProductImageView | None
 
 

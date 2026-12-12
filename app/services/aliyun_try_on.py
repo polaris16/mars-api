@@ -23,7 +23,12 @@ from app.core.config import Settings
 from app.models import MediaAsset
 from app.schemas.product_experience import MAX_UPLOAD_BYTES
 from app.services.object_storage_service import ObjectStorageService
-from app.services.product_media import PERSON_UPLOAD_PREFIX, read_verified_image
+from app.services.product_media import (
+    PERSON_UPLOAD_PREFIX,
+    is_aliyun_oss,
+    product_storage_code,
+    read_verified_image,
+)
 from app.services.text_extraction_model import NoRedirect
 
 PROVIDER = "aliyun_aidge"
@@ -56,7 +61,8 @@ def _public_https_host(url: str) -> str | None:
 
 
 def is_configured(settings: Settings) -> bool:
-    code = settings.object_storage_meike_target_code or settings.product_experience_storage_target
+    # [删除-旧] code = settings.object_storage_meike_target_code or settings.product_experience_storage_target
+    code = product_storage_code(settings)
     if code:
         target = ObjectStorageService.configured_targets(settings).get(
             code, {}
@@ -74,6 +80,7 @@ def is_configured(settings: Settings) -> bool:
     else:
         storage_ready = (
             settings.object_storage_mode == "s3"
+            and not is_aliyun_oss(settings.object_storage_provider, settings.object_storage_endpoint_url)
             and _public_https_host(settings.object_storage_endpoint_url or "")
             and settings.object_storage_bucket
             and settings.object_storage_access_key_id
