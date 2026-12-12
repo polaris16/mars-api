@@ -211,7 +211,9 @@ def preview_view(round_row, preview, now, *, storage=None, asset=None):
 # [新增] 两个上传入口共用私有对象授权，自动扣次照片按用户存放。
 def authorize_person_photo(ctx, storage, body, *, round_row=None):
     target = product_storage(storage)
-    if target.sts is not None and not get_settings().product_experience_private_oss_uploads_enabled:
+    # [临时联调] 用单独开关绕过验收，正式私有开关保留原义。
+    # [删除-旧] if target.sts is not None and not get_settings().product_experience_private_oss_uploads_enabled:
+    if target.sts is not None and not get_settings().product_experience_oss_access_allowed:
         raise BenefitError(503, "photo_storage_not_private", "人物原照存储尚未启用私有上传")
     if target.sts is None:
         return authorize_upload(ctx, target, body, PERSON_IMAGE, round_row=round_row)

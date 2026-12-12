@@ -60,6 +60,7 @@ AUTOMATIC = "/api/v2/product-experiences"
 @pytest.fixture
 def product_setup(benefits, monkeypatch):
     monkeypatch.setattr(get_settings(), "product_experience_provider", "mock")
+    monkeypatch.setattr(get_settings(), "product_experience_oss_integration_bypass", False)
     with _database() as db:
         engine = db.get_bind()
     tables = [table for table in Base.metadata.sorted_tables if table.name.startswith("t_product")]
@@ -244,7 +245,8 @@ def _run_worker():
 def test_aliyun_prepares_both_inputs_and_cleans_temporary_images(monkeypatch, success):
     settings = get_settings().model_copy(
         update={
-            "product_experience_private_oss_uploads_enabled": True,
+            "product_experience_private_oss_uploads_enabled": False,
+            "product_experience_oss_integration_bypass": True,
             "product_experience_aliyun_input_min_side": 100,
             "product_experience_aliyun_input_max_side": 300,
             "product_experience_aliyun_input_max_pixels": 40_000,
@@ -816,7 +818,7 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
     }
     blocked = send(client, "POST", authorization_path, owner, photo_body, expected=503)
     assert blocked["code"] == "photo_storage_not_private"
-    monkeypatch.setattr(settings, "product_experience_private_oss_uploads_enabled", True)
+    monkeypatch.setattr(settings, "product_experience_oss_integration_bypass", True)
     upload = send(
         client, "POST", authorization_path, owner, photo_body,
         expected=201,

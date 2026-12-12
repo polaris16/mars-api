@@ -305,9 +305,11 @@ def run_next_preview(db, storage) -> bool:
             return True
         photo, reference, provider, mode, billing_mode = inputs
         output_storage = storage.for_asset(photo) if photo.storage_target_code else storage
+        # [临时联调] Worker 与人物照授权使用同一验收开关。
         if (
             output_storage.sts is not None
-            and not settings.product_experience_private_oss_uploads_enabled
+            # [删除-旧] and not settings.product_experience_private_oss_uploads_enabled
+            and not settings.product_experience_oss_access_allowed
         ):
             raise HTTPException(503, detail="用户换装成图存储尚未通过私有访问验收")
         # [删除-旧] if provider != "mock":

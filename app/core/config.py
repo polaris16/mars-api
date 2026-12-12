@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     product_experience_output_retention_days: int = Field(default=7, ge=1, le=365)
     product_experience_storage_target: str = ""
     product_experience_private_oss_uploads_enabled: bool = False
+    # [临时联调] OSS 管理员完成权限验收后关闭。
+    product_experience_oss_integration_bypass: bool = False
     product_experience_demo_prefix: str = Field(
         default="", pattern=r"^(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?$"
     )
@@ -106,6 +108,13 @@ class Settings(BaseSettings):
         "jpeg", "png", "bmp", "webp",
     )
     product_experience_aliyun_result_host_suffixes: str = "aliyuncs.com,alicdn.com"
+
+    @property
+    def product_experience_oss_access_allowed(self) -> bool:
+        return (
+            self.product_experience_private_oss_uploads_enabled
+            or self.product_experience_oss_integration_bypass
+        )
 
     @model_validator(mode="after")
     def validate_try_on_input_limits(self):

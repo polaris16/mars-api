@@ -151,7 +151,9 @@ def _image_url(settings, storage, asset, temp_storage, cleanup):
     if _fits(settings, asset):
         url = storage.for_asset(asset).create_read_url(asset.object_key, ttl)
     else:
-        if not settings.product_experience_private_oss_uploads_enabled:
+        # [临时联调] 原图不符合供应商限制时，临时转换图也需走同一开关。
+        # [删除-旧] if not settings.product_experience_private_oss_uploads_enabled:
+        if not settings.product_experience_oss_access_allowed:
             raise HTTPException(503, "私有试衣临时图片存储尚未启用")
         with read_verified_image(asset, storage) as original:
             data, fmt = _normalized_input(settings, original)
