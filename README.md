@@ -79,6 +79,18 @@ curl http://127.0.0.1:8000/api/health
 | `GET` | `/api/health` | 应用存活检查，不访问数据库 |
 | `GET` | `/api/users` | 查询 `t_user` 全部记录，按 `id` 升序排列 |
 
+### 统一启动 API 和 Worker
+
+在项目根目录执行：
+
+```powershell
+uv run python -m app.run_stack
+```
+
+默认启动 API（`127.0.0.1:8000`）及三个常驻 Worker（换装、记忆抽取、记忆复验），共用项目的 `.env`。在同一终端按 `Ctrl+C` 停止整组。API 停止接收新请求，Worker 完成正在处理的任务后退出。默认最多等待 60 秒，可用 `--shutdown-timeout` 调整。子进程意外退出时，启动器显示进程名和退出状态，并关闭整组。
+
+全量启动要求记忆抽取 Worker 至少有一个可用的文本或 ASR Provider。只联调换装时可执行 `uv run python -m app.run_stack --workers product_experience`。可用 `--host`、`--port` 和 `--log-config` 配置 API。统一入口使用单个 Uvicorn 进程，热重载仍可通过上面的独立 API 命令使用。权益和话题媒体的定时清理继续由部署环境调度。
+
 ### 启用 HTTP 访问日志
 
 在项目根目录打开 PowerShell，创建日志目录并用 [logging.json](logging.json) 启动 Uvicorn。
