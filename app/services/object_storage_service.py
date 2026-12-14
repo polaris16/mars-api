@@ -499,10 +499,10 @@ class ObjectStorageService:
         except HTTPError as exc:
             exc.close()
             if exc.code == 404:
-                raise HTTPException(409, "OSS 中未找到已上传文件") from None
-            raise HTTPException(502, "对象存储校验失败") from None
-        except (URLError, TimeoutError, OSError, IncompleteRead):
-            raise HTTPException(502, "无法连接对象存储校验文件") from None
+                raise HTTPException(409, "OSS 中未找到已上传文件") from exc
+            raise HTTPException(502, "对象存储校验失败") from exc
+        except (URLError, TimeoutError, OSError, IncompleteRead) as exc:
+            raise HTTPException(502, "无法连接对象存储校验文件") from exc
         if len(data) > max_bytes:
             raise HTTPException(413, "OSS 文件超过已声明大小")
         return data, content_type

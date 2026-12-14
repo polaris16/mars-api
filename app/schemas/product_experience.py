@@ -10,10 +10,8 @@ from app.schemas.benefits import BenefitInput, Code, Id, Name, OrderIndex
 Mode = Literal["try_on", "scene_composite"]
 Angle = Literal["unspecified", "front", "side", "back", "detail"]
 ImageType = Literal["image/jpeg", "image/png"]
-RoundStatus = Literal["open", "completed", "expired"]
-PreviewStatus = Literal["queued", "processing", "succeeded", "failed", "cancelled"]
+PreviewStatus = Literal["processing", "succeeded", "failed"]
 VersionStatus = Literal["draft", "published", "retired"]
-Direction = Literal["incoming", "outgoing"]
 NameSort = Literal["default", "name_asc", "name_desc"]
 CreatedSort = Literal["default", "created_at_asc", "created_at_desc"]
 IdSort = Literal["default", "id_asc", "id_desc"]
@@ -101,29 +99,11 @@ class TryOnImageUpload(ImageUpload):
     size_bytes: Annotated[int, Field(gt=0)]
 
 
-class PhotoUpload(TryOnImageUpload):
-    round_id: Id
-
-
 class PreviewInput(BenefitInput):
     photo_id: Id
     product_id: Id
     product_version_id: Id
-    mode: Mode
-
-
-class AutomaticPreviewInput(PreviewInput):
-    """[新增] 换装任务由服务端选择权益，默认进行服装试穿。"""
-
     mode: Mode = "try_on"
-
-
-class ConfirmInput(BenefitInput):
-    preview_id: Id
-
-
-class ShareInput(BenefitInput):
-    recipient_user_id: Id
 
 
 class ProductDemoItemView(BaseModel):
@@ -219,27 +199,11 @@ class PhotoConfirmed(ImageLink):
     status: Literal["uploaded"] = "uploaded"
 
 
-class PreviewView(BaseModel):
-    preview_id: int
-    status: PreviewStatus
-    preview_remaining: int
-    preview_url: str | None = None
-    url_expires_at: datetime | None = None
-    width_px: int | None = None
-    height_px: int | None = None
-    error_code: str | None = None
-
-
 class ProductExperienceQuota(BaseModel):
     remaining_benefit_count: int
-    preview_limit: int
-    preview_used: int
-    preview_pending: int
-    preview_remaining: int | None
-    round_expires_at: datetime | None
 
 
-class AutomaticPreviewCard(BaseModel):
+class PreviewCard(BaseModel):
     preview_id: int
     status: PreviewStatus
     preview_url: str | None = None
@@ -250,52 +214,5 @@ class AutomaticPreviewCard(BaseModel):
     error_code: str | None = None
 
 
-class AutomaticPreviewView(AutomaticPreviewCard):
+class PreviewView(PreviewCard):
     quota: ProductExperienceQuota
-
-
-class RoundView(BaseModel):
-    round_id: int
-    status: RoundStatus
-    expires_at: datetime
-    preview_limit: int
-    preview_remaining: int
-
-
-class RoundDetail(RoundView):
-    previews: list[PreviewView]
-    result_id: int | None
-
-
-class ConfirmView(BaseModel):
-    result_id: int
-    service_order_id: int
-    round_id: int
-    remaining_benefit_count: int
-
-
-class ResultCard(BaseModel):
-    result_id: int
-    product_id: int
-    product_name: str
-    thumbnail: ImageLink
-    created_at: datetime
-
-
-class ResultView(ResultCard):
-    product_version_id: int
-    mode: Mode
-    image: ImageLink
-
-
-class ShareCard(BaseModel):
-    share_id: int
-    result_id: int
-    sender_user_id: int
-    recipient_user_id: int
-    created_at: datetime
-    status: Literal["active", "revoked", "unavailable"]
-
-
-class ShareView(ShareCard):
-    image: ImageLink

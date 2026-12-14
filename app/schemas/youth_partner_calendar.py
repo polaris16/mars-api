@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.schemas.benefits import BenefitInput
-from app.schemas.youth_partners import zone_for
+from app.schemas.youth_partners import ServiceLocationView, zone_for
 
 TemplateKind = Literal["workday", "restday"]
 CalendarStatus = Literal["unset", "legacy", "published", "closed"]
@@ -143,3 +143,21 @@ class BookingCalendarView(BaseModel):
     location_id: int
     service_duration_minutes: int
     days: list[BookingDateView]
+
+
+class BookingOptionSlotView(AbsoluteWindow):
+    available_location_ids: list[int]
+
+
+class BookingOptionDateView(BaseModel):
+    date: date
+    available_count: int
+    slots: list[BookingOptionSlotView]
+
+
+class BookingOptionsView(BaseModel):
+    time_zone: str
+    today: date
+    service_duration_minutes: int
+    locations: list[ServiceLocationView]
+    days: list[BookingOptionDateView]

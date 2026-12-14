@@ -1,6 +1,8 @@
 """[新增] 验证产品体验 ORM 和 PostgreSQL 迁移契约。"""
 
 import re
+import sqlite3
+from importlib import import_module
 from io import StringIO
 from pathlib import Path
 
@@ -64,17 +66,22 @@ def test_product_upgrade_matches_metadata_without_writing_existing_business_data
     assert set(re.findall(r"^CREATE TABLE (\w+) \(", sql, re.M)) == PRODUCT_TABLES
     assert not re.search(r"^(DROP TABLE|INSERT INTO|DELETE FROM)\b", sql, re.M)
     assert re.findall(r"^UPDATE (\w+)", sql, re.M) == ["alembic_version"]
+    # 后续的商品价格和核销模式分别由增量迁移维护。
+    updated = StringIO()
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"), output_buffer=updated)
+    command.upgrade(config, "20261210_03:20261212_01", sql=True)
+    latest_product_sql = sql + updated.getvalue()
     tables = Base.metadata.tables
     for name in PRODUCT_TABLES:
         table = tables[name]
         assert f"COMMENT ON TABLE {name} IS '{table.comment}'" in sql
         for column in table.columns:
-            assert f"COMMENT ON COLUMN {name}.{column.name} IS '{column.comment}'" in sql
+            assert f"COMMENT ON COLUMN {name}.{column.name} IS '{column.comment}'" in latest_product_sql
         for constraint in table.constraints:
             if constraint.name is not None:
-                assert f"CONSTRAINT {constraint.name} " in sql
+                assert f"CONSTRAINT {constraint.name} " in latest_product_sql
         for index in table.indexes:
-            assert f"INDEX {index.name} ON {name} " in sql
+            assert f"INDEX {index.name} ON {name} " in latest_product_sql
 
     for table_name, column_names in (
         ("t_media_asset", ("width_px", "height_px", "purpose", "upload_expires_at")),
@@ -108,3 +115,36 @@ def test_product_downgrade_guards_business_data_and_restores_old_media_rules():
             parent_name = foreign_key.column.table.name
             if parent_name in PRODUCT_TABLES:
                 assert position[name] < position[parent_name]
+
+
+def test_retirement_releases_only_open_automatic_rounds(monkeypatch):
+    migration = import_module("migrations.versions.20261213_01_retire_product_experience_rounds")
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript("""
+            CREATE TABLE t_benefit_balance (id INTEGER, reserved_count INTEGER, updated_at TEXT);
+            CREATE TABLE t_product_experience_round
+                (id INTEGER, balance_id INTEGER, billing_mode TEXT, status TEXT, preview_reserved INTEGER,
+                 updated_at TEXT, closed_at TEXT);
+            CREATE TABLE t_product_experience_preview
+                (round_id INTEGER, status TEXT, finished_at TEXT, updated_at TEXT,
+                 next_attempt_at TEXT, lease_token TEXT, lease_until TEXT, error_code TEXT);
+            INSERT INTO t_benefit_balance VALUES (1, 2, NULL);
+            INSERT INTO t_product_experience_round (id, balance_id, billing_mode, status, preview_reserved)
+                VALUES (1, 1, 'automatic', 'open', 1), (2, 1, 'confirm', 'open', 1),
+                       (3, 1, 'automatic', 'completed', 0);
+            INSERT INTO t_product_experience_preview (round_id, status, lease_token)
+                VALUES (1, 'processing', 'old'), (2, 'queued', NULL), (3, 'succeeded', NULL);
+        """)
+        monkeypatch.setattr(migration.op, "execute", db.execute)
+        migration.upgrade()
+        migration.upgrade()
+        assert db.execute("SELECT reserved_count FROM t_benefit_balance").fetchone() == (1,)
+        assert db.execute("SELECT status FROM t_product_experience_round ORDER BY id").fetchall() == [
+            ("expired",), ("expired",), ("completed",),
+        ]
+        assert db.execute(
+            "SELECT status, lease_token FROM t_product_experience_preview ORDER BY round_id"
+        ).fetchall() == [("cancelled", None), ("cancelled", None), ("succeeded", None)]
+    finally:
+        db.close()

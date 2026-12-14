@@ -87,9 +87,13 @@ curl http://127.0.0.1:8000/api/health
 uv run python -m app.run_stack
 ```
 
-默认启动 API（`127.0.0.1:8000`）及三个常驻 Worker（换装、记忆抽取、记忆复验），共用项目的 `.env`。在同一终端按 `Ctrl+C` 停止整组。API 停止接收新请求，Worker 完成正在处理的任务后退出。默认最多等待 60 秒，可用 `--shutdown-timeout` 调整。子进程意外退出时，启动器显示进程名和退出状态，并关闭整组。
+默认启动 API（`127.0.0.1:8000`）及记忆抽取、记忆复验两个常驻 Worker，共用项目的 `.env`。在同一终端按 `Ctrl+C` 停止整组。API 停止接收新请求，Worker 完成正在处理的任务后退出。默认最多等待 60 秒，可用 `--shutdown-timeout` 调整。子进程意外退出时，启动器显示进程名和退出状态，并关闭整组。
 
-全量启动要求记忆抽取 Worker 至少有一个可用的文本或 ASR Provider。只联调换装时可执行 `uv run python -m app.run_stack --workers product_experience`。可用 `--host`、`--port` 和 `--log-config` 配置 API。统一入口使用单个 Uvicorn 进程，热重载仍可通过上面的独立 API 命令使用。权益和话题媒体的定时清理继续由部署环境调度。
+全量启动要求记忆抽取 Worker 至少有一个可用的文本或 ASR Provider。只联调换装时可执行 `uv run python -m app.run_stack --workers`，仅启动 API。可用 `--host`、`--port` 和 `--log-config` 配置 API。统一入口使用单个 Uvicorn 进程，热重载仍可用独立 API 命令。
+
+换装请求由 API 同步处理。部署环境定期运行 `uv run python -m app.workers.product_experience_cleanup`，可用 `--limit` 指定本批处理上限。
+
+从旧版升级时，先停止旧换装 Worker 和 API，再执行 `uv run alembic upgrade head`。迁移 `20261213_01` 会关闭旧轮次、取消未完成任务并释放旧版权益占用。历史核销、作品和分享数据留在数据库。App 使用 `/api/product-experiences` 下的接口。
 
 ### 启用 HTTP 访问日志
 

@@ -11,6 +11,7 @@ from app.models import (
 )
 from app.services.benefit_common import (
     BenefitError,
+    BenefitKeys,
     conflict,
     missing,
     new_row,
@@ -23,6 +24,7 @@ from app.services.youth_partner_profiles import partner_for_user
 from app.services.youth_partner_schedule import (
     HORIZON_DAYS,
     _day_bounds,
+    _locations,
     _merged,
     _opening_rows,
     _zone,
@@ -31,6 +33,7 @@ from app.services.youth_partner_schedule import (
     classify_slots,
     eligible_partner,
     location_for,
+    location_view,
     protected_youth_starts,
     published_days,
 )
@@ -328,6 +331,57 @@ def booking_calendar(ctx, balance_id, partner_id, location_id):
                     "available_count": sum(s["status"] == "available" for s in slots),
                     "slots": slots,
                 }
+                for day, slots in days.items()
+            ],
+        }
+
+
+# [新增] 以伙伴时间为主，合并同一时刻在不同地点的可约结果。
+def booking_options(ctx, balance_id, partner_id):
+    with ctx.db.begin():
+        balance, grant, version = balance_for(ctx, balance_id, require_available=False)
+        partner = eligible_partner(ctx, version.id, partner_id)
+        if partner.user_id == ctx.actor_id:
+            raise missing()
+        locations = [
+            location for location in _locations(ctx.db, grant.id)
+            if location.area_code in partner.service_area_codes
+        ]
+        zone = _publication_zone(partner, None)
+        now = now_utc()
+        today = now.astimezone(zone).date()
+        days = {today + timedelta(days=i): [] for i in range(HORIZON_DAYS)}
+        options = {}
+        schedules = {}
+        for location in locations:
+            # 相同时区和通勤配置复用一次排班计算。
+            rule = (location.time_zone, location.travel_before_minutes, location.travel_after_minutes)
+            if rule not in schedules:
+                schedules[rule] = [
+                    slot for slot in classify_slots(
+                        ctx.db, partner, location, version, grant, now, balance=balance
+                    )
+                    if slot["status"] == "available"
+                    and slot["starts_at"].astimezone(zone).date() in days
+                ]
+            for slot in schedules[rule]:
+                start = utc(slot["starts_at"])
+                option = options.setdefault(start, {
+                    "starts_at": start.astimezone(zone),
+                    "ends_at": slot["ends_at"].astimezone(zone),
+                    "available_location_ids": [],
+                })
+                option["available_location_ids"].append(location.id)
+        for _, slot in sorted(options.items()):
+            days[slot["starts_at"].date()].append(slot)
+        keys = BenefitKeys() if locations else None
+        return {
+            "time_zone": zone.key,
+            "today": today,
+            "service_duration_minutes": version.offline_duration_minutes,
+            "locations": [location_view(location, keys) for location in locations],
+            "days": [
+                {"date": day, "available_count": len(slots), "slots": slots}
                 for day, slots in days.items()
             ],
         }

@@ -11,6 +11,7 @@ from app.schemas.youth_partner_calendar import (
     ApplyTemplatesInput,
     ApplyTemplatesView,
     BookingCalendarView,
+    BookingOptionsView,
     PartnerCalendarView,
     PublishDateInput,
     PublishedDateView,
@@ -72,3 +73,12 @@ def get_youth_partner_booking_calendar(
     location_id: Annotated[int, Query(gt=0, le=2**63 - 1)],
 ):
     return calendar.booking_calendar(ctx, balance_id, id, location_id)
+
+
+@router.get(
+    "/users/me/benefit-balances/{balance_id}/youth-partners/{partner_id}/booking-options",
+    response_model=BookingOptionsView,
+    summary="查询伙伴七天可预约日历及每个时段的地点",
+)
+def get_youth_partner_booking_options(ctx: Context, balance_id: Id, partner_id: Id):
+    return calendar.booking_options(ctx, balance_id, partner_id)

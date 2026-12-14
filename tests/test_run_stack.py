@@ -28,7 +28,7 @@ def test_supervisor_stops_and_reaps_all_children(monkeypatch, failed_worker):
         )
         child = spawn([command[0], "-c", code], **options)
         children[name] = child
-        if len(children) == 4:
+        if len(children) == len(run_stack.WORKERS) + 1:
             all_started.set()
         return child
 

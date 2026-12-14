@@ -11,7 +11,7 @@ from threading import Event, Thread
 from time import monotonic, sleep
 
 
-WORKERS = ("product_experience", "memory_extraction", "memory_validation")
+WORKERS = ("memory_extraction", "memory_validation")
 
 
 def run_child(args: argparse.Namespace) -> None:
@@ -103,7 +103,7 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--log-config")
-    parser.add_argument("--workers", nargs="+", choices=WORKERS, default=WORKERS)
+    parser.add_argument("--workers", nargs="*", choices=WORKERS, default=WORKERS)
     parser.add_argument("--shutdown-timeout", type=int, default=60, metavar="SECONDS")
     parser.add_argument("--child", choices=("api", *WORKERS), help=argparse.SUPPRESS)
     args = parser.parse_args()

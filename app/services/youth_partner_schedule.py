@@ -378,13 +378,13 @@ def eligible_partners(version_id):
     )
 
 
-def eligible_partner(ctx, version_id, partner_id, area_code):
+def eligible_partner(ctx, version_id, partner_id, area_code=None):
     row = ctx.db.scalar(
         eligible_partners(version_id)
         .where(YouthPartnerProfile.id == partner_id)
         .execution_options(populate_existing=True)
     )
-    if row is None or area_code not in row.service_area_codes:
+    if row is None or (area_code is not None and area_code not in row.service_area_codes):
         raise missing()
     return row
 

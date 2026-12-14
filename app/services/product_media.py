@@ -1,11 +1,16 @@
 """[新增] 产品目录和体验图片的私有存储、校验及访问链接。"""
 
 import hashlib
+import logging
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from io import BytesIO
+from time import perf_counter
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from fastapi import HTTPException
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import select
 
@@ -34,7 +39,6 @@ PERSON_IMAGE = "experience_source"
 GENERATED_IMAGE = "experience_generated"
 # [删除-旧] CONFIRMED = ("uploaded", "attached")
 CONFIRMED = CONFIRMED_UPLOAD_STATES
-RUNNING = ("queued", "processing")
 OUTPUT_TYPE = "image/jpeg"
 MAX_IMAGE_PIXELS = 24_000_000
 # [新增] 商品原图和临时试穿照使用独立前缀，便于单独保留或清理。
@@ -44,6 +48,39 @@ PERSON_ORIGINAL_PREFIX = f"{MEIKE_IMAGE_ROOT}/eshop/temp/try-on"
 PRODUCT_RESULT_PREFIX = f"{MEIKE_IMAGE_ROOT}/eshop/try-on/results"
 PERSON_UPLOAD_PREFIX = f"{PERSON_ORIGINAL_PREFIX}/uploads"
 PERSON_RETENTION_DAYS = 7
+PHOTO_UPLOAD_LOGGER = logging.getLogger("uvicorn.error.product_photo_upload")
+
+
+@contextmanager
+def log_photo_upload(stage, *, photo_id=None, size_bytes=None, log_start=False):
+    """记录换装照片各阶段耗时，不写入对象路径、凭据或异常原文。"""
+    started = perf_counter()
+    fields = {"photo_id": photo_id, "size_bytes": size_bytes}
+    if log_start:
+        PHOTO_UPLOAD_LOGGER.info(
+            "product_photo_upload stage=%s outcome=started photo_id=%s size_bytes=%s",
+            stage, photo_id, size_bytes,
+        )
+    try:
+        yield fields
+    except Exception as exc:
+        cause = exc.__cause__
+        reason = getattr(cause, "reason", cause)
+        PHOTO_UPLOAD_LOGGER.warning(
+            "product_photo_upload stage=%s outcome=failed photo_id=%s size_bytes=%s "
+            "elapsed_ms=%.1f status=%s code=%s cause=%s upstream_status=%s",
+            stage, fields["photo_id"], fields["size_bytes"], (perf_counter() - started) * 1000,
+            exc.status_code if isinstance(exc, HTTPException) else 500,
+            exc.code if isinstance(exc, BenefitError) else "-",
+            type(reason if reason is not None else exc).__name__,
+            cause.code if isinstance(cause, HTTPError) else "-",
+        )
+        raise
+    else:
+        PHOTO_UPLOAD_LOGGER.info(
+            "product_photo_upload stage=%s outcome=succeeded photo_id=%s size_bytes=%s elapsed_ms=%.1f",
+            stage, fields["photo_id"], fields["size_bytes"], (perf_counter() - started) * 1000,
+        )
 
 
 def is_aliyun_oss(provider: str, endpoint: str | None) -> bool:
@@ -151,17 +188,12 @@ def image_link(asset, storage, *, max_ttl=None) -> dict:
 
 
 def authorize_upload(
-    ctx, storage, body, purpose: str, *, round_row=None, namespace="product-experience", scope=""
+    ctx, storage, body, purpose: str, *, namespace="product-experience", scope=""
 ) -> dict:
     if body.size_bytes > source_image_limit(purpose):
         raise BenefitError(422, "invalid_image", "图片超过平台原图大小上限")
     ttl = get_settings().object_storage_upload_ttl_seconds
     expires = now_utc() + timedelta(seconds=ttl)
-    if round_row is not None:
-        expires = min(expires, utc(round_row.expires_at))
-        ttl = int((expires - now_utc()).total_seconds())
-        if ttl < 1:
-            raise conflict("benefit_expired", "体验轮次已过期")
     key = f"{namespace}/{ctx.actor_id}/{purpose}/{scope}{uuid4().hex}"
     filename = body.filename.replace("\\", "/").rsplit("/", 1)[-1]
     upload_url, required_headers = storage.create_direct_upload(
@@ -281,7 +313,11 @@ def complete_upload(ctx, asset_id: int, purpose: str, storage, *, include_link=T
     # [删除-旧] if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
     # [删除-旧]     raise conflict("image_content_changed", "图片在确认期间变化，请重新上传")
     # [新增] 同一份字节用于大小、摘要和解码校验，避免重复下载。
-    data, mime = verification.read_uploaded_object()
+    with (
+        log_photo_upload("storage_read", photo_id=asset_id, size_bytes=verification.expected_size)
+        if purpose == PERSON_IMAGE else nullcontext()
+    ):
+        data, mime = verification.read_uploaded_object()
     size, digest = len(data), hashlib.sha256(data).hexdigest()
     if not verification.matches_object(size, mime) or not verification.matches_digest(digest):
         raise BenefitError(422, "image_upload_mismatch", "上传文件与授权的类型、大小或摘要不符")
@@ -320,7 +356,9 @@ def delete_photo(ctx, asset_id: int) -> None:
             select(ProductExperiencePreview.id)
             .where(
                 ProductExperiencePreview.source_asset_id == row.id,
-                ProductExperiencePreview.status.in_(RUNNING),
+                ProductExperiencePreview.status == "processing",
+                ProductExperiencePreview.lease_until > now_utc(),
+                ProductExperiencePreview.generation_options["charge_per_result"].as_boolean().is_(True),
                 ProductExperiencePreview.is_del.is_(False),
             )
             .limit(1)

@@ -1,12 +1,11 @@
 """[新增] 按成功生成次数管理产品体验额度和临时成图。"""
 
 import hmac
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 
-from app.core.config import get_settings
 from app.models import (
     BenefitBalance,
     BenefitGrant,
@@ -35,9 +34,8 @@ from app.services.benefit_common import (
 from app.services.benefit_orders import BenefitOrderService
 from app.services.product_experience import (
     authorize_person_photo,
-    close_round,
     preview_fingerprint,
-    queue_preview,
+    create_preview,
 )
 from app.services.product_media import CONFIRMED, image_link
 
@@ -65,52 +63,33 @@ def _available_balances(ctx, now):
     )
 
 
-def _active_rounds(ctx):
-    model = ProductExperienceRound
-    return (
-        model.owner_user_id == ctx.actor_id,
-        model.billing_mode == AUTO,
-        model.status == "open",
-        model.is_del.is_(False),
+def _select_available_balance(ctx, now, *, lock=False):
+    balance = BenefitBalance
+    stmt = (
+        _available_balances(ctx, now)
+        .where(balance.reserved_count + balance.used_count < balance.granted_count)
+        .order_by(BenefitGrant.valid_until, balance.id)
+        .limit(1)
+    )
+    if lock:
+        stmt = stmt.with_for_update(of=balance).execution_options(populate_existing=True)
+    return ctx.db.execute(stmt).one_or_none()
+
+
+def _exhausted(ctx, now):
+    return BenefitError(
+        409, "benefit_quota_exhausted", "换装权益已无可用次数",
+        extra={"quota": jsonable_encoder(_quota(ctx, now))},
     )
 
 
 def _quota(ctx, now):
-    model = ProductExperienceRound
-    balances = ctx.db.execute(
-        _available_balances(ctx, now)
-        .add_columns(model)
-        .outerjoin(
-            model,
-            (model.balance_id == BenefitBalance.id)
-            & (model.expires_at > now)
-            & (model.owner_user_id == ctx.actor_id)
-            & (model.billing_mode == AUTO)
-            & (model.status == "open")
-            & model.is_del.is_(False),
-        )
-        .execution_options(populate_existing=True)
+    balances = ctx.db.execute(_available_balances(ctx, now).execution_options(populate_existing=True))
+    remaining = sum(
+        balance.granted_count - balance.used_count - balance.reserved_count
+        for balance, _ in balances
     )
-    remaining = 0
-    current = None
-    for balance, _, round_row in balances:
-        remaining += balance.granted_count - balance.used_count - balance.reserved_count
-        if round_row is not None:
-            current = round_row
-            remaining += 1
-    return {
-        "remaining_benefit_count": remaining,
-        "preview_limit": (
-            current.preview_limit if current else get_settings().product_experience_preview_limit
-        ),
-        "preview_used": current.preview_used if current else 0,
-        "preview_pending": current.preview_reserved if current else 0,
-        "preview_remaining": (
-            current.preview_limit - current.preview_used - current.preview_reserved if current
-            else None
-        ),
-        "round_expires_at": utc(current.expires_at) if current else None,
-    }
+    return {"remaining_benefit_count": remaining}
 
 
 def _preview_query(ctx):
@@ -124,12 +103,18 @@ def _preview_query(ctx):
             ProductExperienceRound.billing_mode == AUTO,
             ProductExperienceRound.is_del.is_(False),
             job.is_del.is_(False),
+            job.generation_options["charge_per_result"].as_boolean().is_(True),
         )
     )
 
 
 def _preview_view(job, asset, storage, now):
     view = {"preview_id": job.id, "status": job.status, "error_code": job.error_code}
+    if (
+        job.status == "processing"
+        and utc(job.lease_until) <= now
+    ):
+        view.update(status="failed", error_code="preview_execution_expired")
     if asset is None or asset.is_del or asset.upload_status not in CONFIRMED or not asset.purge_after:
         return view
     cutoff = utc(asset.purge_after)
@@ -142,7 +127,7 @@ def _preview_view(job, asset, storage, now):
     return view
 
 
-class ProductExperienceQuotaService:
+class ProductExperienceService:
     def quota(self, ctx):
         with ctx.db.begin():
             return _quota(ctx, now_utc())
@@ -151,10 +136,13 @@ class ProductExperienceQuotaService:
         with ctx.db.begin():
             return authorize_person_photo(ctx, storage, body)
 
+    # [新增] 后端提交阶段只登记请求，生成和最终核销分别执行。
     def submit(self, ctx, storage, idem, body):
+        from app.services.product_experience_generation import LEASE_LENGTH, process_preview
+
         digest = preview_fingerprint(body)
         with ctx.db.begin():
-            # 用户锁覆盖跨轮次幂等查询及首次开轮，Worker 按轮次再锁余额。
+            # 短事务内串行化幂等登记，释放用户锁后再调用供应商。
             active_row(ctx.db, User, ctx.actor_id, lock=True)
             now = now_utc()
             existing = ctx.db.execute(
@@ -164,62 +152,32 @@ class ProductExperienceQuotaService:
                 job, asset = existing
                 if not hmac.compare_digest(job.request_fingerprint, digest):
                     raise conflict("idempotency_conflict", "该幂等键已用于其他预览")
-                return {**_preview_view(job, asset, storage, now), "quota": _quota(ctx, now)}, False
+                return self._view(ctx, storage, job, asset, now)
 
-            row = ctx.db.scalar(
-                select(ProductExperienceRound)
-                .where(*_active_rounds(ctx))
-                .with_for_update()
-                .execution_options(populate_existing=True)
+            selected = _select_available_balance(ctx, now)
+            if selected is None:
+                raise _exhausted(ctx, now)
+            balance, expires_at = selected
+            BenefitKeys()
+            # [新增] 复用轮次外键承载单个请求。关闭轮次不占用开放轮次唯一位置。
+            row = new_row(
+                ProductExperienceRound, ctx.actor_id,
+                owner_user_id=ctx.actor_id, balance_id=balance.id, billing_mode=AUTO,
+                preview_limit=1, expires_at=expires_at, status="completed", closed_at=now,
             )
-            now = now_utc()
-            if row is not None and utc(row.expires_at) <= now:
-                close_round(ctx.db, row, "expired", now, ctx.actor_id)
-                ctx.db.flush()
-                row = None
-            if row is None:
-                row = self._open_round(ctx, now)
-            if row.preview_used + row.preview_reserved == row.preview_limit:
-                raise BenefitError(
-                    409, "preview_slots_pending", "本轮剩余名额正在生成，请等待结果",
-                    extra={"quota": jsonable_encoder(_quota(ctx, now))},
-                )
-            job = queue_preview(ctx, row, idem, body, digest, now)
-            return {**_preview_view(job, None, storage, now), "quota": _quota(ctx, now)}, True
+            ctx.db.add(row)
+            flush_unique(ctx.db)
+            token = uuid4()
+            job = create_preview(
+                ctx, row, idem, body, digest, now, lease=(token, now + LEASE_LENGTH)
+            )
+            claim = job.id, row.id, token
+        process_preview(ctx.db, storage, claim)
+        return self.preview(ctx, storage, claim[0])
 
     @staticmethod
-    def _open_round(ctx, now):
-        balance = BenefitBalance
-        selected = ctx.db.execute(
-            _available_balances(ctx, now)
-            .where(balance.reserved_count + balance.used_count < balance.granted_count)
-            .order_by(BenefitGrant.valid_until, balance.id)
-            .limit(1)
-            .with_for_update(of=balance)
-            .execution_options(populate_existing=True)
-        ).one_or_none()
-        if selected is None:
-            raise BenefitError(
-                409, "benefit_quota_exhausted", "换装权益已无可用次数",
-                extra={"quota": jsonable_encoder(_quota(ctx, now))},
-            )
-        balance_row, expires_at = selected
-        # 提交任务前验证核销流水所需的密钥配置。
-        BenefitKeys()
-        balance_row.reserved_count += 1
-        balance_row.updated_at, balance_row.updated_by = now, ctx.actor_id
-        row = new_row(
-            ProductExperienceRound,
-            ctx.actor_id,
-            owner_user_id=ctx.actor_id,
-            balance_id=balance_row.id,
-            billing_mode=AUTO,
-            preview_limit=get_settings().product_experience_preview_limit,
-            expires_at=expires_at,
-        )
-        ctx.db.add(row)
-        flush_unique(ctx.db)
-        return row
+    def _view(ctx, storage, job, asset, now):
+        return {**_preview_view(job, asset, storage, now), "quota": _quota(ctx, now)}
 
     def preview(self, ctx, storage, preview_id):
         with ctx.db.begin():
@@ -229,7 +187,7 @@ class ProductExperienceQuotaService:
             if found is None:
                 raise missing()
             now = now_utc()
-            return {**_preview_view(*found, storage, now), "quota": _quota(ctx, now)}
+            return self._view(ctx, storage, *found, now)
 
     def previews(self, ctx, storage, page, size, sort, paginate, status):
         with ctx.db.begin():
@@ -248,10 +206,14 @@ class ProductExperienceQuotaService:
             return page_data([_preview_view(*row, storage, now) for row in rows], page, size, total)
 
 
-def settle_automatic_round(db, row, preview, now):
-    """将预占转为核销，与达标任务及其成图在同一个事务提交。"""
+def charge_preview(db, row, preview, now):
+    """与单次成图发布在同一个事务扣除权益。"""
     ctx = BenefitContext(db, row.owner_user_id)
-    balance = db.get(BenefitBalance, row.balance_id, with_for_update=True, populate_existing=True)
+    selected = _select_available_balance(ctx, now, lock=True)
+    if selected is None:
+        raise conflict("benefit_quota_exhausted", "换装权益已无可用次数")
+    balance, _ = selected
+    row.balance_id = balance.id
     keys = BenefitKeys()
     data = {"round_id": row.id, "preview_id": preview.id, "billing_mode": AUTO}
     order_key = uuid5(NAMESPACE_URL, f"mars:product-experience:auto:{row.id}")
@@ -279,7 +241,7 @@ def settle_automatic_round(db, row, preview, now):
         ctx, order, start_key, keys.current, keys.fingerprint(keys.current, "product-start", data),
         "start", "reserved",
     )
-    balance.reserved_count -= 1
+    # [新增] 同步任务只增加已使用次数。流水沿用同一事务内成对的占用和核销格式。
     balance.used_count += 1
     balance.updated_at, balance.updated_by = now, ctx.actor_id
     order.status, order.version, order.finished_at = "completed", 3, now
@@ -293,4 +255,3 @@ def settle_automatic_round(db, row, preview, now):
         keys.fingerprint(keys.current, "product-complete", data), "complete", "in_progress",
         reserved_delta=-1, used_delta=1, data=data,
     )
-    close_round(db, row, "completed", now, ctx.actor_id)

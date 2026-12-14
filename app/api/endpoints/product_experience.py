@@ -9,18 +9,15 @@ from app.api.dependencies import PaginateOnly
 from app.api.endpoints.benefits import BenefitRoute, Context, Key, Page, Storage, require_benefits
 from app.schemas.benefits import BenefitPage, Id
 from app.schemas.product_experience import (
-    AutomaticPreviewCard,
-    AutomaticPreviewInput,
-    AutomaticPreviewView,
+    PreviewCard,
+    PreviewInput,
+    PreviewView,
     CatalogPatch,
     CategoriesView,
     CategoryCreate,
     CategoryPatch,
     CategoryView,
-    ConfirmInput,
-    ConfirmView,
     CreatedSort,
-    Direction,
     IdSort,
     ImageAuthorization,
     ImageConfirmed,
@@ -29,10 +26,7 @@ from app.schemas.product_experience import (
     NameSort,
     PhotoAuthorization,
     PhotoConfirmed,
-    PhotoUpload,
-    PreviewInput,
     PreviewStatus,
-    PreviewView,
     ProductAdminView,
     ProductCard,
     ProductCreate,
@@ -41,19 +35,12 @@ from app.schemas.product_experience import (
     ProductExperienceQuota,
     ProductVersionInput,
     ProductVersionView,
-    ResultCard,
-    ResultView,
-    RoundDetail,
-    RoundView,
-    ShareCard,
-    ShareInput,
-    ShareView,
     VersionSort,
 )
 from app.services.product_catalog import ProductCatalogService
 from app.core.config import get_settings
-from app.services.benefit_common import missing
-from app.services.product_experience import ProductExperienceService, available_provider
+from app.services.benefit_common import BenefitError, missing
+from app.services.product_experience import available_provider
 from app.services.product_experience_demo import (
     DEMO_PRODUCTS,
     DemoImage,
@@ -61,72 +48,80 @@ from app.services.product_experience_demo import (
     demo_image_path,
     demo_object_key,
 )
-from app.services.product_experience_results import ProductResultService
-from app.services.product_experience_quota import ProductExperienceQuotaService
-from app.services.product_media import PERSON_IMAGE, complete_upload, delete_photo
+from app.services.product_experience_quota import ProductExperienceService
+from app.services.product_media import PERSON_IMAGE, complete_upload, delete_photo, log_photo_upload
 
 router = APIRouter(route_class=BenefitRoute, dependencies=[Depends(require_benefits)])
 catalog = ProductCatalogService()
 experiences = ProductExperienceService()
-automatic_experiences = ProductExperienceQuotaService()
-results = ProductResultService()
 
 
-# [新增] V2 由登录用户自动匹配权益，旧轮次入口继续服务已接入的 App。
 @router.get(
-    "/v2/product-experiences/quota", tags=["产品体验"], response_model=ProductExperienceQuota
+    "/product-experiences/quota", tags=["产品体验"], response_model=ProductExperienceQuota
 )
 def get_product_experience_quota(ctx: Context):
-    return automatic_experiences.quota(ctx)
+    return experiences.quota(ctx)
 
 
 @router.post(
-    "/v2/product-experiences/photo-upload-authorizations",
+    "/product-experiences/photo-upload-authorizations",
     tags=["产品体验"],
     status_code=201,
     response_model=PhotoAuthorization,
 )
-def authorize_automatic_product_photo(ctx: Context, storage: Storage, body: TryOnImageUpload):
-    return automatic_experiences.photo_authorization(ctx, storage, body)
+def authorize_product_photo(ctx: Context, storage: Storage, body: TryOnImageUpload):
+    with log_photo_upload("authorization", size_bytes=body.size_bytes, log_start=True) as fields:
+        result = experiences.photo_authorization(ctx, storage, body)
+        fields["photo_id"] = result["photo_id"]
+    return result
 
 
 @router.post(
-    "/v2/product-experiences/previews",
+    "/product-experiences/previews",
     tags=["产品体验"],
-    status_code=202,
-    response_model=AutomaticPreviewView,
-    responses={200: {"model": AutomaticPreviewView}},
+    # [修改] 正常路径在当前请求中完成换装。
+    status_code=200,
+    response_model=PreviewView,
+    responses={202: {"model": PreviewView}},
 )
-def submit_automatic_product_preview(
-    ctx: Context, storage: Storage, idem: Key, body: AutomaticPreviewInput, response: Response
+def submit_product_preview(
+    ctx: Context, storage: Storage, idem: Key, body: PreviewInput, response: Response
 ):
-    view, created = automatic_experiences.submit(ctx, storage, idem, body)
-    if not created:
-        response.status_code = 200
+    view = experiences.submit(ctx, storage, idem, body)
+    if view["status"] == "processing":
+        response.status_code = 202
+    elif view["status"] == "failed":
+        code = view["error_code"] or "preview_processing_failed"
+        status, detail = {
+            "benefit_quota_exhausted": (409, "换装权益已无可用次数"),
+            "invalid_preview_input": (422, "换装图片无法处理"),
+            "preview_execution_expired": (409, "换装任务已超时"),
+        }.get(code, (502, "换装生成失败"))
+        raise BenefitError(status, code, detail, extra=view)
     return view
 
 
 @router.get(
-    "/v2/product-experiences/previews",
+    "/product-experiences/previews",
     tags=["产品体验"],
-    response_model=BenefitPage[AutomaticPreviewCard],
+    response_model=BenefitPage[PreviewCard],
 )
-def list_automatic_product_previews(
+def list_product_previews(
     ctx: Context, storage: Storage, page: Page, sort: CreatedSort = "default",
     paginate: PaginateOnly = True, status: PreviewStatus | None = None,
 ):
-    return automatic_experiences.previews(
+    return experiences.previews(
         ctx, storage, page.number, page.size, sort, paginate, status
     )
 
 
 @router.get(
-    "/v2/product-experiences/previews/{preview_id}",
+    "/product-experiences/previews/{preview_id}",
     tags=["产品体验"],
-    response_model=AutomaticPreviewView,
+    response_model=PreviewView,
 )
-def get_automatic_product_preview(ctx: Context, storage: Storage, preview_id: Id):
-    return automatic_experiences.preview(ctx, storage, preview_id)
+def get_product_preview(ctx: Context, storage: Storage, preview_id: Id):
+    return experiences.preview(ctx, storage, preview_id)
 
 
 @router.get("/products/categories", tags=["产品目录"], response_model=CategoriesView)
@@ -219,151 +214,18 @@ def get_product_experience_demo_image(image: DemoImage, storage: Storage):
 
 
 @router.post(
-    "/users/me/benefit-balances/{balance_id}/product-experience-rounds",
-    tags=["产品体验"],
-    status_code=201,
-    response_model=RoundView,
-    responses={200: {"model": RoundView}},
-)
-def open_product_experience_round(ctx: Context, balance_id: Id, response: Response):
-    view, created = experiences.open_round(ctx, balance_id)
-    if not created:
-        response.status_code = 200
-    return view
-
-
-@router.get("/product-experiences/rounds/{round_id}", tags=["产品体验"], response_model=RoundDetail)
-def get_product_experience_round(ctx: Context, storage: Storage, round_id: Id):
-    return experiences.detail(ctx, storage, round_id)
-
-
-@router.post(
-    "/product-experiences/photo-upload-authorizations",
-    tags=["产品体验"],
-    status_code=201,
-    response_model=PhotoAuthorization,
-)
-def authorize_product_photo(ctx: Context, storage: Storage, body: PhotoUpload):
-    return experiences.photo_authorization(ctx, storage, body)
-
-
-@router.post(
     "/product-experiences/photos/{photo_id}/complete",
     tags=["产品体验"],
     response_model=PhotoConfirmed,
 )
 def complete_product_photo(ctx: Context, storage: Storage, photo_id: Id):
-    return complete_upload(ctx, photo_id, PERSON_IMAGE, storage)
+    with log_photo_upload("complete", photo_id=photo_id, log_start=True):
+        return complete_upload(ctx, photo_id, PERSON_IMAGE, storage)
 
 
 @router.delete("/product-experiences/photos/{photo_id}", tags=["产品体验"], status_code=204)
 def delete_product_photo(ctx: Context, photo_id: Id) -> Response:
     delete_photo(ctx, photo_id)
-    return Response(status_code=204)
-
-
-@router.post(
-    "/product-experiences/rounds/{round_id}/previews",
-    tags=["产品体验"],
-    status_code=202,
-    response_model=PreviewView,
-    responses={200: {"model": PreviewView}},
-)
-def submit_product_preview(
-    ctx: Context, round_id: Id, idem: Key, body: PreviewInput, response: Response
-):
-    view, created = experiences.submit(ctx, round_id, idem, body)
-    if not created:
-        response.status_code = 200
-    return view
-
-
-@router.get(
-    "/product-experiences/rounds/{round_id}/previews/{preview_id}",
-    tags=["产品体验"],
-    response_model=PreviewView,
-)
-def get_product_preview(ctx: Context, storage: Storage, round_id: Id, preview_id: Id):
-    return experiences.preview(ctx, storage, round_id, preview_id)
-
-
-@router.post(
-    "/product-experiences/rounds/{round_id}/confirm",
-    tags=["产品体验"],
-    status_code=201,
-    response_model=ConfirmView,
-    responses={200: {"model": ConfirmView}},
-)
-def confirm_product_experience(
-    ctx: Context, round_id: Id, idem: Key, body: ConfirmInput, response: Response
-):
-    view, created = experiences.confirm(ctx, round_id, idem, body)
-    if not created:
-        response.status_code = 200
-    return view
-
-
-@router.get(
-    "/product-experiences/results", tags=["产品体验"], response_model=BenefitPage[ResultCard]
-)
-def list_product_results(
-    ctx: Context,
-    storage: Storage,
-    page: Page,
-    sort: CreatedSort = "default",
-    paginate: PaginateOnly = True,
-):
-    return results.results(ctx, storage, page.number, page.size, sort)
-
-
-@router.get(
-    "/product-experiences/results/{result_id}", tags=["产品体验"], response_model=ResultView
-)
-def get_product_result(ctx: Context, storage: Storage, result_id: Id):
-    return results.detail(ctx, storage, result_id)
-
-
-@router.delete("/product-experiences/results/{result_id}", tags=["产品体验"], status_code=204)
-def delete_product_result(ctx: Context, result_id: Id) -> Response:
-    results.delete_result(ctx, result_id)
-    return Response(status_code=204)
-
-
-@router.post(
-    "/product-experiences/results/{result_id}/shares",
-    tags=["产品体验"],
-    status_code=201,
-    response_model=ShareCard,
-    responses={200: {"model": ShareCard}},
-)
-def share_product_result(
-    ctx: Context, result_id: Id, idem: Key, body: ShareInput, response: Response
-):
-    view, created = results.share(ctx, result_id, idem, body.recipient_user_id)
-    if not created:
-        response.status_code = 200
-    return view
-
-
-@router.get("/product-experiences/shares", tags=["产品体验"], response_model=BenefitPage[ShareCard])
-def list_product_shares(
-    ctx: Context,
-    page: Page,
-    direction: Direction,
-    sort: CreatedSort = "default",
-    paginate: PaginateOnly = True,
-):
-    return results.shares(ctx, direction, page.number, page.size, sort)
-
-
-@router.get("/product-experiences/shares/{share_id}", tags=["产品体验"], response_model=ShareView)
-def get_product_share(ctx: Context, storage: Storage, share_id: Id):
-    return results.share_detail(ctx, storage, share_id)
-
-
-@router.delete("/product-experiences/shares/{share_id}", tags=["产品体验"], status_code=204)
-def revoke_product_share(ctx: Context, share_id: Id) -> Response:
-    results.revoke(ctx, share_id)
     return Response(status_code=204)
 
 

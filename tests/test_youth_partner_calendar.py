@@ -198,6 +198,43 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
     assert reopened["available_count"] == 2
 
 
+def test_booking_options_merges_places_and_rechecks_partner_availability(benefits):
+    client, admin, customer, partner, balance, location, place_path, partner_id, start = prepare(benefits)
+    day = start.date().isoformat()
+    send(client, "PUT", f"{CALENDAR}/{day}", partner, {"version": 0, **PLAN})
+    place_input = {key: value for key, value in location.items() if key != "location_id"}
+    near = {**place_input, "travel_before_minutes": 10, "travel_after_minutes": 10}
+    places = send(client, "PUT", place_path, admin, {"items": [
+        {**near, "location_id": location["location_id"]},
+        {**near, "name": "Second location"},
+        {**near, "name": "Farther location", "travel_before_minutes": 60},
+        {**near, "name": "Outside service area", "area_code": "310101"},
+    ]})
+    allowed = [p["location_id"] for p in places if p["name"] != "Outside service area"]
+    far = next(p["location_id"] for p in places if p["name"] == "Farther location")
+    base = f"{USER}/benefit-balances/{balance}"
+    url = f"{base}/youth-partners/{partner_id}/booking-options"
+    options = send(client, "GET", url, customer)
+    assert len(options["days"]) == 7
+    assert options["time_zone"] == "Asia/Shanghai"
+    assert [p["location_id"] for p in options["locations"]] == allowed
+    tomorrow = options["days"][1]
+    assert tomorrow["date"] == day and tomorrow["available_count"] == 2
+    first, second = tomorrow["slots"]
+    assert first["available_location_ids"] == [p for p in allowed if p != far]
+    assert second["available_location_ids"] == allowed
+    send(client, "GET", url, partner, expected=404)
+    send(
+        client, "POST", f"{base}/youth-partner-bookings", customer,
+        {"partner_id": partner_id, "location_id": second["available_location_ids"][0],
+         "starts_at": second["starts_at"]},
+        expected=201, key=uuid4(),
+    )
+    updated = send(client, "GET", url, customer)["days"][1]
+    assert updated["available_count"] == 1
+    assert updated["slots"] == [first]
+
+
 def test_booking_calendar_groups_published_starts_in_location_time_zone(benefits):
     client, _, customer, partner, balance, location, _, partner_id, start = prepare(benefits)
     day = start.date().isoformat()
