@@ -129,6 +129,36 @@ def test_get_my_interests_requires_login_and_returns_selection(
     assert response.json()["interest_ids"] == [2, 1]
 
 
+def test_my_profile_combines_account_and_selected_interests(client, auth_headers):
+    path = "/api/users/me/profile"
+    assert client.get("/api/users/me", headers=auth_headers).status_code == 404
+    assert client.get(path).status_code == 401
+    initial = client.get(path, headers=auth_headers).json()
+    assert initial["interest_ids"] == initial["interests"] == []
+    assert initial["onboarding_completed"] is False
+
+    profile = client.patch(
+        path, headers=auth_headers,
+        json={"avatar_url": "https://example.com/avatar.jpg", "sex": 2, "birth_date": "1962-05-01"},
+    )
+    interests = client.put(
+        "/api/users/me/interests", headers=auth_headers, json={"interest_ids": [1, 2]}
+    )
+    assert profile.status_code == interests.status_code == 200
+    response = client.get(path, headers=auth_headers)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {
+        **profile.json(),
+        **interests.json(),
+        "user_id": 1,
+        "username": "alice",
+        "phone": "13800000000",
+        "user_role": 0,
+        "onboarding_completed": True,
+    }
+
+
 def test_save_interests_replaces_selection_and_restores_soft_deleted_rows(
     client: TestClient,
     auth_headers: dict[str, str],

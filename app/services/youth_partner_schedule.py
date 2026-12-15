@@ -46,6 +46,7 @@ from app.services.youth_partner_profiles import partner_for_user, public_profile
 STEP = timedelta(minutes=15)
 MIN_LEAD = timedelta(minutes=30)
 HORIZON_DAYS = 7
+DEFAULT_CALENDAR_ZONE = "Asia/Shanghai"
 LOCATION_FIELDS = (
     "id name area_code time_zone travel_before_minutes travel_after_minutes sort_order"
 )
@@ -77,7 +78,7 @@ def location_for(ctx, grant_id, location_id, *, lock=False):
     return row
 
 
-def _locations(db, grant_id):
+def service_locations(db, grant_id):
     model = BenefitGrantServiceLocation
     return list(
         db.scalars(
@@ -99,7 +100,7 @@ def locations_for_balance(ctx, balance_id):
     with ctx.db.begin():
         _, grant, _ = balance_for(ctx, balance_id, require_available=False)
         keys = BenefitKeys()
-        return [location_view(row, keys) for row in _locations(ctx.db, grant.id)]
+        return [location_view(row, keys) for row in service_locations(ctx.db, grant.id)]
 
 
 def manage_locations(ctx, enterprise_id, grant_id, body=None):
@@ -118,7 +119,7 @@ def manage_locations(ctx, enterprise_id, grant_id, body=None):
         ):
             raise forbidden()
         keys = BenefitKeys()
-        rows = _locations(ctx.db, grant.id)
+        rows = service_locations(ctx.db, grant.id)
         if body is None:
             return [location_view(row, keys) for row in rows]
         if grant.status not in ("issued", "claimed"):
@@ -144,7 +145,7 @@ def manage_locations(ctx, enterprise_id, grant_id, body=None):
             row.is_del = True
             stamp(row, ctx.actor_id)
         ctx.db.flush()
-        return [location_view(row, keys) for row in _locations(ctx.db, grant.id)]
+        return [location_view(row, keys) for row in service_locations(ctx.db, grant.id)]
 
 
 def busy_windows(db, user_id, first, last, now, *, exclude_id=None):
@@ -378,15 +379,28 @@ def eligible_partners(version_id):
     )
 
 
+def _serves_area(partner, area_code):
+    return area_code in partner.service_area_codes
+
+
 def eligible_partner(ctx, version_id, partner_id, area_code=None):
     row = ctx.db.scalar(
         eligible_partners(version_id)
         .where(YouthPartnerProfile.id == partner_id)
         .execution_options(populate_existing=True)
     )
-    if row is None or (area_code is not None and area_code not in row.service_area_codes):
+    if row is None or (area_code is not None and not _serves_area(row, area_code)):
         raise missing()
     return row
+
+
+def partner_locations(partner, locations):
+    """仅返回伙伴获批区域内的权益地点，沿用权益配置顺序。"""
+    return [location for location in locations if _serves_area(partner, location.area_code)]
+
+
+def partner_calendar_zone(partner):
+    return _zone(partner.calendar_time_zone or DEFAULT_CALENDAR_ZONE)
 
 
 def schedule_bounds(location, now):
@@ -464,6 +478,28 @@ def available_slots(db, partner, location, version, grant, now, *, first_only=Fa
                 return
 
 
+def partner_booking_slots(
+    db, partner, locations, version, grant, now, *, balance=None, first_only=False
+):
+    """按伙伴日历时区筛选时段，相同计算规则的地点共用一次排班查询。"""
+    zone = partner_calendar_zone(partner)
+    today = now.astimezone(zone).date()
+    end_day = today + timedelta(days=HORIZON_DAYS)
+    by_rule = defaultdict(list)
+    for location in locations:
+        rule = (location.time_zone, location.travel_before_minutes, location.travel_after_minutes)
+        by_rule[rule].append(location)
+
+    for group in by_rule.values():
+        location_ids = [location.id for location in group]
+        for slot in classify_slots(db, partner, group[0], version, grant, now, balance=balance):
+            day = slot["starts_at"].astimezone(zone).date()
+            if slot["status"] == "available" and today <= day < end_day:
+                yield slot, location_ids
+                if first_only:
+                    break
+
+
 def get_slots(ctx, balance_id, partner_id, location_id):
     with ctx.db.begin():
         _, grant, version = balance_for(ctx, balance_id)
@@ -535,11 +571,13 @@ def public_service_labels(db, page_ids, current_version_id=None):
 def list_partners(
     ctx, storage, balance_id, page, size, location_id, keyword, tag, today_only, sort
 ):
-    if today_only and location_id is None:
-        raise BenefitError(422, "benefit_location_required", "按今日可约筛选时请选择地点")
+    # [删除-旧] “今日可约”曾要求 location_id。现在可通过权益地点集合查档期。
     with ctx.db.begin():
-        _, grant, version = balance_for(ctx, balance_id)
+        balance, grant, version = balance_for(ctx, balance_id)
         location = location_for(ctx, grant.id, location_id) if location_id else None
+        locations = [location] if location else service_locations(ctx.db, grant.id)
+        if not locations:
+            return page_data([], page, size, 0)
         stmt = eligible_partners(version.id).where(YouthPartnerProfile.user_id != ctx.actor_id)
         if keyword:
             stmt = stmt.where(
@@ -548,23 +586,29 @@ def list_partners(
                     YouthPartnerProfile.major.icontains(keyword, autoescape=True),
                 )
             )
-        candidates = [
-            p
-            for p in ctx.db.scalars(stmt.order_by(YouthPartnerProfile.id))
-            if (not tag or tag in p.tags)
-            and (not location or location.area_code in p.service_area_codes)
-        ]
+        candidates = []
+        for partner in ctx.db.scalars(stmt.order_by(YouthPartnerProfile.id)):
+            if tag and tag not in partner.tags:
+                continue
+            allowed = partner_locations(partner, locations)
+            if allowed:
+                candidates.append((partner, allowed))
         stats = {}
         offset = (page - 1) * size
         total = len(candidates)
         if sort == "rating_desc":
-            stats = rating_stats(ctx.db, [p.id for p in candidates])
-            candidates.sort(key=lambda p: (-(stats.get(p.id, (0, None, 0))[1] or 0), p.id))
+            stats = rating_stats(ctx.db, [partner.id for partner, _ in candidates])
+            candidates.sort(
+                key=lambda candidate: (
+                    -(stats.get(candidate[0].id, (0, None, 0))[1] or 0),
+                    candidate[0].id,
+                )
+            )
         if not today_only:
             candidates = candidates[offset : offset + size]
         now = now_utc()
         eligible = []
-        for partner in candidates:
+        for partner, allowed in candidates:
             earliest, label = None, None
             if location:
                 slot = next(
@@ -573,9 +617,23 @@ def list_partners(
                     ),
                     None,
                 )
-                if slot:
-                    earliest = slot["starts_at"]
-                    label = availability_label(earliest, now, _zone(location.time_zone))
+                zone = _zone(location.time_zone)
+            else:
+                slot = min(
+                    (
+                        candidate
+                        for candidate, _ in partner_booking_slots(
+                            ctx.db, partner, allowed, version, grant, now, balance=balance,
+                            first_only=True,
+                        )
+                    ),
+                    default=None,
+                    key=lambda candidate: candidate["starts_at"],
+                )
+                zone = partner_calendar_zone(partner)
+            if slot:
+                earliest = slot["starts_at"]
+                label = availability_label(earliest, now, zone)
             if not today_only or label == "today":
                 eligible.append((partner, earliest, label))
         if today_only:

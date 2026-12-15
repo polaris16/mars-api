@@ -16,10 +16,6 @@ class UserService:
         """按主键排序，返回表中全部记录（包括软删除记录）。"""
         return list(session.scalars(select(User).order_by(User.id)).all())
 
-    def get_profile(self, user: User) -> User:
-        """返回已由鉴权依赖确认身份的当前用户。"""
-        return user
-
     def update_profile(
         self,
         session: Session,

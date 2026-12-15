@@ -1,8 +1,11 @@
-"""[新增] 头像上传、验证、原子替换与短时读取。"""
+"""头像上传校验、对象直链绑定和本地 Mock 读取。"""
 
 # [删除-旧] import hmac
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -24,6 +27,37 @@ from app.services.upload_verification import (
 )
 
 AVATAR = "user_avatar"
+
+
+def public_avatar_url(storage: ObjectStorageService, key: str, size: int) -> str:
+    """返回已验证可匿名读取的头像对象地址。"""
+    url = storage.origin_url(key)
+    if url is None:
+        url = urlsplit(storage.create_read_url(key, 60))._replace(query="", fragment="").geturl()
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.query
+        or parts.fragment
+        or len(url) > 500
+    ):
+        raise UploadItemError(
+            503, "头像存储未配置有效的 HTTPS 直链", code="avatar_public_url_unavailable"
+        )
+    try:
+        with urlopen(Request(url, method="HEAD"), timeout=5) as response:
+            readable = response.headers.get("Content-Length") == str(size)
+    except (URLError, OSError):
+        readable = False
+    if not readable:
+        raise UploadItemError(
+            503,
+            "头像对象无法通过直链读取，请检查头像存储权限",
+            code="avatar_public_url_unavailable",
+            retryable=True,
+        )
+    return url
 
 
 def _actor(db: Session, user_id: int) -> User:
@@ -184,6 +218,10 @@ class UserAvatarService:
             raise HTTPException(422, "上传照片的大小或摘要与声明不符")
         with decode_image(data, verification.content_type) as image:
             width, height = image.size
+        # [新增] 验证真实存储的无签名读取能力，再更新用户头像。
+        direct_url = None
+        if verification.storage.mode != "mock":
+            direct_url = public_avatar_url(verification.storage, verification.object_key, len(data))
         with db.begin():
             user = _actor(db, user_id)
             asset = self._asset(db, user_id, body, lock=True)
@@ -200,12 +238,17 @@ class UserAvatarService:
                 asset.purge_after = now + timedelta(days=30)
             else:
                 release_current_avatar(db, user, now)
-                handle = uuid4()
-                base = (
-                    get_settings().user_avatar_public_base_url or storage.public_base_url
-                ).rstrip("/")
-                user.avatar_asset_id, user.avatar_handle = asset.id, handle
-                user.avatar_url = f"{base}/api/avatars/{handle}"
+                # [修改] 原 /api/avatars/{handle} 跳转仅供 Mock。
+                if direct_url is None:
+                    handle = uuid4()
+                    base = (
+                        get_settings().user_avatar_public_base_url or storage.public_base_url
+                    ).rstrip("/")
+                    user.avatar_handle = handle
+                    user.avatar_url = f"{base}/api/avatars/{handle}"
+                else:
+                    user.avatar_url = asset.origin_url = direct_url
+                user.avatar_asset_id = asset.id
                 user.updated_by, user.updated_at = user_id, now
                 asset.upload_status, asset.purge_after = "attached", None
             return self._result(user, asset)
@@ -224,7 +267,10 @@ class UserAvatarService:
         )
         if asset is None:
             raise HTTPException(404, "头像不存在")
-        return storage.for_asset(asset).create_read_url(
+        target = storage.for_asset(asset)
+        if target.mode != "mock":
+            raise HTTPException(404, "头像不存在")
+        return target.create_read_url(
             asset.object_key,
             get_settings().object_storage_read_ttl_seconds,
         )

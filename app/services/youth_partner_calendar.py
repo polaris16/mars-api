@@ -22,9 +22,9 @@ from app.services.benefit_common import (
 from app.services.benefit_orders import BenefitOrderService
 from app.services.youth_partner_profiles import partner_for_user
 from app.services.youth_partner_schedule import (
+    DEFAULT_CALENDAR_ZONE,
     HORIZON_DAYS,
     _day_bounds,
-    _locations,
     _merged,
     _opening_rows,
     _zone,
@@ -34,11 +34,14 @@ from app.services.youth_partner_schedule import (
     eligible_partner,
     location_for,
     location_view,
+    partner_booking_slots,
+    partner_calendar_zone,
+    partner_locations,
     protected_youth_starts,
     published_days,
+    service_locations,
 )
 
-DEFAULT_ZONE = "Asia/Shanghai"
 TEMPLATE_KINDS = ("workday", "restday")
 
 
@@ -117,7 +120,7 @@ def save_template(ctx, kind, body):
 def _publication_zone(partner, requested):
     if requested is not None and partner.calendar_time_zone not in (None, requested):
         raise conflict("calendar_time_zone_conflict", "已发布日历的时区固定")
-    return _zone(partner.calendar_time_zone or requested or DEFAULT_ZONE)
+    return _zone(partner.calendar_time_zone or requested or DEFAULT_CALENDAR_ZONE)
 
 
 def _editable_date(day, zone, now):
@@ -343,36 +346,26 @@ def booking_options(ctx, balance_id, partner_id):
         partner = eligible_partner(ctx, version.id, partner_id)
         if partner.user_id == ctx.actor_id:
             raise missing()
-        locations = [
-            location for location in _locations(ctx.db, grant.id)
-            if location.area_code in partner.service_area_codes
-        ]
-        zone = _publication_zone(partner, None)
+        locations = partner_locations(partner, service_locations(ctx.db, grant.id))
+        zone = partner_calendar_zone(partner)
         now = now_utc()
         today = now.astimezone(zone).date()
         days = {today + timedelta(days=i): [] for i in range(HORIZON_DAYS)}
         options = {}
-        schedules = {}
-        for location in locations:
-            # 相同时区和通勤配置复用一次排班计算。
-            rule = (location.time_zone, location.travel_before_minutes, location.travel_after_minutes)
-            if rule not in schedules:
-                schedules[rule] = [
-                    slot for slot in classify_slots(
-                        ctx.db, partner, location, version, grant, now, balance=balance
-                    )
-                    if slot["status"] == "available"
-                    and slot["starts_at"].astimezone(zone).date() in days
-                ]
-            for slot in schedules[rule]:
-                start = utc(slot["starts_at"])
-                option = options.setdefault(start, {
-                    "starts_at": start.astimezone(zone),
-                    "ends_at": slot["ends_at"].astimezone(zone),
-                    "available_location_ids": [],
-                })
-                option["available_location_ids"].append(location.id)
+        # [修改] 与伙伴列表共享跨地点档期判断，日历保留全部可约时段。
+        location_order = {location.id: index for index, location in enumerate(locations)}
+        for slot, location_ids in partner_booking_slots(
+            ctx.db, partner, locations, version, grant, now, balance=balance
+        ):
+            start = utc(slot["starts_at"])
+            option = options.setdefault(start, {
+                "starts_at": start.astimezone(zone),
+                "ends_at": slot["ends_at"].astimezone(zone),
+                "available_location_ids": [],
+            })
+            option["available_location_ids"].extend(location_ids)
         for _, slot in sorted(options.items()):
+            slot["available_location_ids"].sort(key=location_order.__getitem__)
             days[slot["starts_at"].date()].append(slot)
         keys = BenefitKeys() if locations else None
         return {

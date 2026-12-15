@@ -4,6 +4,8 @@ from datetime import date
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.interest import UserInterestsResponse
+
 
 class UserProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -12,6 +14,14 @@ class UserProfileResponse(BaseModel):
     display_name: str | None
     sex: int | None
     birth_date: date | None
+
+
+class CurrentUserOverviewResponse(UserProfileResponse, UserInterestsResponse):
+    user_id: int
+    username: str
+    phone: str
+    user_role: int | None
+    onboarding_completed: bool
 
 
 class UserProfileUpdateRequest(BaseModel):

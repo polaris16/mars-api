@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.database import get_db
 from app.main import app
+from app.models import Base, InterestDomain, UserInterest
 from app.services.auth_service import AuthService
 
 
@@ -80,6 +81,7 @@ def client() -> Generator[TestClient, None, None]:
             {"now": datetime.now(timezone.utc).isoformat()},
         )
 
+        Base.metadata.create_all(connection, tables=[InterestDomain.__table__, UserInterest.__table__])
     session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
     def override_get_db() -> Generator[Session, None, None]:
@@ -217,6 +219,13 @@ def test_get_my_profile_requires_token_and_returns_profile_fields(client: TestCl
         "display_name": "Alice",
         "sex": 0,
         "birth_date": None,
+        "user_id": 1,
+        "username": "alice",
+        "phone": "13800000000",
+        "user_role": 0,
+        "onboarding_completed": False,
+        "interest_ids": [],
+        "interests": [],
     }
 
 
@@ -247,7 +256,7 @@ def test_patch_my_profile_updates_and_persists_profile(client: TestClient):
         "sex": 2,
         "birth_date": "1950-06-15",
     }
-    assert subsequent_get.json() == response.json()
+    assert {key: subsequent_get.json()[key] for key in response.json()} == response.json()
 
 
 def test_patch_my_profile_rejects_invalid_sex_and_empty_body(client: TestClient):

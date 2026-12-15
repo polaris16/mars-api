@@ -2,17 +2,21 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Response
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import CurrentUser
 from app.db.database import get_db
-from app.schemas.interest import InterestResponse, UserInterestsResponse, UserInterestsUpdateRequest
+from app.schemas.interest import UserInterestsResponse, UserInterestsUpdateRequest
 from app.schemas.memory import PG_BIGINT_MAX
 from app.schemas.topic import TopicNotInterestedResponse
 from app.schemas.user import UserResponse
-from app.schemas.user_profile import UserProfileResponse, UserProfileUpdateRequest
+from app.schemas.user_profile import (
+    CurrentUserOverviewResponse,
+    UserProfileResponse,
+    UserProfileUpdateRequest,
+)
 from app.services.interest_service import InterestService
 from app.services.user_service import UserService
 from app.services.user_topic_service import set_not_interested
@@ -29,14 +33,27 @@ def list_users(
     return [UserResponse.model_validate(user) for user in service.list_all(session)]
 
 
-# 获取当前登录用户的头像、昵称、性别和生日。
-@router.get("/me/profile", response_model=UserProfileResponse, summary="获取我的个人资料")
+@router.get(
+    "/me/profile", response_model=CurrentUserOverviewResponse, summary="获取我的账号、资料和兴趣"
+)
 def get_my_profile(
     current_user: CurrentUser,
-    service: Annotated[UserService, Depends(UserService)],
-) -> UserProfileResponse:
-    user = service.get_profile(current_user)
-    return UserProfileResponse.model_validate(user)
+    session: Annotated[Session, Depends(get_db)],
+    service: Annotated[InterestService, Depends(InterestService)],
+    response: Response,
+) -> CurrentUserOverviewResponse:
+    interests = service.to_user_interests_response(service.get_user_interests(session, current_user))
+    response.headers["Cache-Control"] = "no-store"
+    return CurrentUserOverviewResponse(
+        user_id=current_user.id,
+        username=current_user.username,
+        phone=current_user.phone,
+        user_role=current_user.user_role,
+        onboarding_completed=current_user.onboarding_completed,
+        **UserProfileResponse.model_validate(current_user).model_dump(),
+        interest_ids=interests.interest_ids,
+        interests=interests.interests,
+    )
 
 
 # 局部更新当前登录用户的个人资料。
@@ -59,10 +76,7 @@ def get_my_interests(
     service: Annotated[InterestService, Depends(InterestService)],
 ) -> UserInterestsResponse:
     interests = service.get_user_interests(session, current_user)
-    return UserInterestsResponse(
-        interest_ids=[item.id for item in interests],
-        interests=[service.to_response(item) for item in interests],
-    )
+    return service.to_user_interests_response(interests)
 
 
 # 保存当前用户的兴趣领域 ID 列表，不限制选择数量。
@@ -74,10 +88,7 @@ def save_my_interests(
     service: Annotated[InterestService, Depends(InterestService)],
 ) -> UserInterestsResponse:
     interests = service.save_user_interests(session, current_user, payload.interest_ids)
-    return UserInterestsResponse(
-        interest_ids=[item.id for item in interests],
-        interests=[service.to_response(item) for item in interests],
-    )
+    return service.to_user_interests_response(interests)
 
 
 # [新增] 话题标记限定登录用户及具体话题。

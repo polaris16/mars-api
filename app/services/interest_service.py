@@ -7,11 +7,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import InterestDomain, User, UserInterest
-from app.schemas.interest import InterestResponse
+from app.schemas.interest import InterestResponse, UserInterestsResponse
 from app.services.user_topic_service import refresh_recommendations
 
 
 class InterestService:
+    def to_user_interests_response(self, interests: list[InterestDomain]) -> UserInterestsResponse:
+        return UserInterestsResponse(
+            interest_ids=[interest.id for interest in interests],
+            interests=[self.to_response(interest) for interest in interests],
+        )
+
     def list_available(self, session: Session) -> list[InterestDomain]:
         """返回启用且未删除的兴趣领域，按配置顺序排列。"""
         return list(

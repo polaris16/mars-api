@@ -302,6 +302,10 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
     send(client, "POST", f"{customer_order}/rating", customer, {"score": 5})
     send(client, "POST", f"{customer_order}/rating", customer, {"score": 1}, 409)
     assert send(client, "GET", customer_order, customer)["rating"]["score"] == 5
+    # 已撤销的地点只保留在订单快照中。恢复一个可用地点后再验证伙伴评分。
+    assert send(client, "GET", f"{base}/youth-partners", customer)["items"] == []
+    place = {key: value for key, value in location.items() if key != "location_id"}
+    send(client, "PUT", location_path, admin, {"items": [place]})
     candidate = send(client, "GET", f"{base}/youth-partners?sort=rating_desc", customer)["items"][0]
     assert (
         candidate["completed_service_count"],
