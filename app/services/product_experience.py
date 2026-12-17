@@ -70,7 +70,7 @@ def preview_fingerprint(body):
 
 
 # [??] ?????????????????????????
-def create_preview(ctx, row, idem, body, digest, now, *, lease):
+def create_preview(ctx, row, idem, body, digest, now):
     provider = require_provider()
     if provider == aliyun_try_on.PROVIDER and body.mode != "try_on":
         raise conflict("product_mode_unavailable", "阿里云试穿当前只支持服装试穿")
@@ -111,12 +111,11 @@ def create_preview(ctx, row, idem, body, digest, now, *, lease):
         model_code=aliyun_try_on.MODEL if provider == aliyun_try_on.PROVIDER else "mock-v1",
         idempotency_key=idem,
         request_fingerprint=digest,
-        # [修改] 同步付费调用结果不明时，由用户发起新的预览。
-        max_attempts=1,
-        status="processing",
-        attempt_count=1,
-        lease_token=lease[0],
-        lease_until=lease[1],
+        # Worker 只重试尚未发起付费请求的临时故障。
+        max_attempts=3,
+        status="queued",
+        attempt_count=0,
+        next_attempt_at=now,
         generation_options={
             "reference_asset_ids": references,
             "preserve_pose_and_scene": True,

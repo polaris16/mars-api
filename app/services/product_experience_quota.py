@@ -1,10 +1,10 @@
 """[新增] 按成功生成次数管理产品体验额度和临时成图。"""
 
 import hmac
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, uuid5
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from app.models import (
     BenefitBalance,
@@ -108,6 +108,10 @@ def _preview_query(ctx):
     )
 
 
+def _expired_execution(job, now):
+    return and_(job.status == "processing", job.lease_until <= now)
+
+
 def _preview_view(job, asset, storage, now):
     view = {"preview_id": job.id, "status": job.status, "error_code": job.error_code}
     if (
@@ -138,11 +142,9 @@ class ProductExperienceService:
 
     # [新增] 后端提交阶段只登记请求，生成和最终核销分别执行。
     def submit(self, ctx, storage, idem, body):
-        from app.services.product_experience_generation import LEASE_LENGTH, process_preview
-
         digest = preview_fingerprint(body)
         with ctx.db.begin():
-            # 短事务内串行化幂等登记，释放用户锁后再调用供应商。
+            # 串行化幂等登记，提交后 Worker 才能领取。
             active_row(ctx.db, User, ctx.actor_id, lock=True)
             now = now_utc()
             existing = ctx.db.execute(
@@ -167,13 +169,8 @@ class ProductExperienceService:
             )
             ctx.db.add(row)
             flush_unique(ctx.db)
-            token = uuid4()
-            job = create_preview(
-                ctx, row, idem, body, digest, now, lease=(token, now + LEASE_LENGTH)
-            )
-            claim = job.id, row.id, token
-        process_preview(ctx.db, storage, claim)
-        return self.preview(ctx, storage, claim[0])
+            job = create_preview(ctx, row, idem, body, digest, now)
+            return self._view(ctx, storage, job, None, now)
 
     @staticmethod
     def _view(ctx, storage, job, asset, now):
@@ -193,7 +190,12 @@ class ProductExperienceService:
         with ctx.db.begin():
             job = ProductExperiencePreview
             query = _preview_query(ctx)
-            if status is not None:
+            now = now_utc()
+            if status == "failed":
+                query = query.where(or_(job.status == status, _expired_execution(job, now)))
+            elif status == "processing":
+                query = query.where(job.status == status, job.lease_until > now)
+            elif status is not None:
                 query = query.where(job.status == status)
             if sort == "created_at_asc":
                 query = query.order_by(job.created_at.asc(), job.id.asc())
@@ -202,7 +204,6 @@ class ProductExperienceService:
             rows, page, size, total = select_page(
                 ctx.db, query, page, size, paginate_results=paginate, scalar=False
             )
-            now = now_utc()
             return page_data([_preview_view(*row, storage, now) for row in rows], page, size, total)
 
 
@@ -241,7 +242,7 @@ def charge_preview(db, row, preview, now):
         ctx, order, start_key, keys.current, keys.fingerprint(keys.current, "product-start", data),
         "start", "reserved",
     )
-    # [新增] 同步任务只增加已使用次数。流水沿用同一事务内成对的占用和核销格式。
+    # 发布只增加已使用次数。流水沿用同一事务内成对的占用和核销格式。
     balance.used_count += 1
     balance.updated_at, balance.updated_by = now, ctx.actor_id
     order.status, order.version, order.finished_at = "completed", 3, now

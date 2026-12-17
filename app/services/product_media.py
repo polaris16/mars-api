@@ -356,8 +356,13 @@ def delete_photo(ctx, asset_id: int) -> None:
             select(ProductExperiencePreview.id)
             .where(
                 ProductExperiencePreview.source_asset_id == row.id,
-                ProductExperiencePreview.status == "processing",
-                ProductExperiencePreview.lease_until > now_utc(),
+                (
+                    (ProductExperiencePreview.status == "queued")
+                    | (
+                        (ProductExperiencePreview.status == "processing")
+                        & (ProductExperiencePreview.lease_until > now_utc())
+                    )
+                ),
                 ProductExperiencePreview.generation_options["charge_per_result"].as_boolean().is_(True),
                 ProductExperiencePreview.is_del.is_(False),
             )

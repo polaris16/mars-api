@@ -31,7 +31,7 @@ from app.models import (
     ProductExperiencePreview,
 )
 from app.services import aliyun_try_on, object_storage_service, product_experience_generation
-from app.services.benefit_common import now_utc
+from app.services.benefit_common import now_utc, utc
 from app.services.object_storage_service import ObjectStorageService
 from app.services.product_experience_demo import DEMO_PRODUCTS, demo_image_path, demo_object_key
 from app.services.product_media import (
@@ -138,6 +138,18 @@ def test_portrait_confirmation_logs_storage_timeout_without_sensitive_data(
 
 def _database():
     return contextmanager(app.dependency_overrides[get_db])()
+
+
+def _submit_preview(client, path, owner, payload, *, key):
+    task = send(client, "POST", path, owner, payload, expected=202, key=key)
+    assert task["status"] == "queued" and task["preview_url"] is None
+    return task
+
+
+def _run_queued_preview(client, path, owner, task):
+    with _database() as db:
+        assert product_experience_generation.run_next_preview(db, ObjectStorageService("http://testserver"))
+    return send(client, "GET", f"{path}/{task['preview_id']}", owner)
 
 
 def _upload(
@@ -433,9 +445,13 @@ def test_aliyun_try_on_sends_signed_urls_and_persists_one_generation(product_set
             {**payload, "mode": "scene_composite"}, expected=409, key=uuid4(),
         )
         key = uuid4()
-        first = send(client, "POST", f"{route}/previews", owner, payload, key=key)
-        assert send(client, "POST", f"{route}/previews", owner, payload, key=key)["preview_id"] == first["preview_id"]
-        second = send(client, "POST", f"{route}/previews", owner, payload, expected=502, key=uuid4())
+        path = f"{route}/previews"
+        first = _submit_preview(client, path, owner, payload, key=key)
+        assert _submit_preview(client, path, owner, payload, key=key)["preview_id"] == first["preview_id"]
+        assert calls == []
+        _run_queued_preview(client, path, owner, first)
+        second = _submit_preview(client, path, owner, payload, key=uuid4())
+        _run_queued_preview(client, path, owner, second)
 
     assert len(calls) == 2
     for request in calls:
@@ -489,7 +505,7 @@ def test_aliyun_try_on_rejects_unapproved_result_urls(monkeypatch, url):
         ("米白百褶短裙", "下装裤裙", "pleated-skirt", "pleated-skirt-result"),
     ],
 )
-def test_mock_demo_images_use_the_synchronous_flow(
+def test_mock_demo_images_use_the_worker(
     product_setup, monkeypatch, name, category, reference_name, result_name
 ):
     client, admin, owner, _, balance, _, product, _, draft, versions = _experience_setup(
@@ -547,16 +563,14 @@ def test_mock_demo_images_use_the_synchronous_flow(
         content_type=OUTPUT_TYPE,
     )
     round_path = EXPERIENCES
-    preview = send(
+    task = _submit_preview(
         client,
-        "POST",
         f"{round_path}/previews",
         owner,
         {"photo_id": photo, "product_id": product, "product_version_id": version, "mode": "try_on"},
         key=uuid4(),
     )
-    preview_id = preview["preview_id"]
-    preview = send(client, "GET", f"{round_path}/previews/{preview_id}", owner)
+    preview = _run_queued_preview(client, f"{round_path}/previews", owner, task)
     assert preview["status"] == "succeeded"
     assert client.get(preview["preview_url"]).content == encode_jpeg(decode_image(result, OUTPUT_TYPE))
     assert preview["quota"]["remaining_benefit_count"] == 0
@@ -740,7 +754,8 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
             ))
 
     monkeypatch.setattr(aliyun_try_on, "Client", AidgeClient)
-    mock_job = send(client, "POST", route, owner, payload, key=uuid4())
+    mock_job = _submit_preview(client, route, owner, payload, key=uuid4())
+    _run_queued_preview(client, route, owner, mock_job)
     assert sdk_calls == []
     with _database() as db:
         job = db.get(ProductExperiencePreview, mock_job["preview_id"])
@@ -754,7 +769,8 @@ def test_cloud_catalog_import_mock_and_aidge_share_native_oss(product_setup, mon
     monkeypatch.setattr(settings, "product_experience_aliyun_access_key_id", "test-aidge-id")
     monkeypatch.setattr(settings, "product_experience_aliyun_access_key_secret", SecretStr("test-aidge-secret"))
     monkeypatch.setattr(aliyun_try_on, "_download_result", lambda *_: expected)
-    real_job = send(client, "POST", route, owner, payload, key=uuid4())
+    real_job = _submit_preview(client, route, owner, payload, key=uuid4())
+    _run_queued_preview(client, route, owner, real_job)
     assert len(sdk_calls) == 1
     assert object_key(sdk_calls[0]["ModelImageUrl"]) == key
     assert object_key(sdk_calls[0]["ClothImageUrl"]) == sample.reference_key
@@ -828,10 +844,12 @@ def test_automatic_previews_charge_once_and_expire_output(product_setup, monkeyp
     body = {"photo_id": photo, "product_id": product, "product_version_id": version}
     path = f"{EXPERIENCES}/previews"
     key = uuid4()
-    first = send(client, "POST", path, owner, body, key=key)
+    first_task = _submit_preview(client, path, owner, body, key=key)
+    first = _run_queued_preview(client, path, owner, first_task)
     assert first["status"] == "succeeded" and client.get(first["preview_url"]).is_success
     assert first["quota"]["remaining_benefit_count"] == 1
-    second = send(client, "POST", path, owner, body, key=uuid4())
+    second_task = _submit_preview(client, path, owner, body, key=uuid4())
+    second = _run_queued_preview(client, path, owner, second_task)
     replay = send(client, "POST", path, owner, body, key=key)
     assert replay["preview_id"] == first["preview_id"]
     assert replay["quota"]["remaining_benefit_count"] == 0
@@ -863,7 +881,7 @@ def test_automatic_previews_charge_once_and_expire_output(product_setup, monkeyp
     assert cleaned["status"] == "succeeded" and cleaned["preview_url"] is None
 
 
-def test_synchronous_generation_failure_does_not_charge(product_setup, monkeypatch):
+def test_worker_retries_temporary_failure_without_charging(product_setup, monkeypatch):
     client, _, owner, _, balance_id, photo, product, version, *_ = _experience_setup(product_setup)
     body = {"photo_id": photo, "product_id": product, "product_version_id": version}
     path = f"{EXPERIENCES}/previews"
@@ -876,17 +894,26 @@ def test_synchronous_generation_failure_does_not_charge(product_setup, monkeypat
 
     with monkeypatch.context() as patch:
         patch.setattr(product_experience_generation, "_mock_images", reject)
-        failed = send(client, "POST", path, owner, body, expected=502, key=key)
-        replay = send(client, "POST", path, owner, body, expected=502, key=key)
+        task = _submit_preview(client, path, owner, body, key=key)
+        for expected in ("queued", "queued", "failed"):
+            failed = _run_queued_preview(client, path, owner, task)
+            assert failed["status"] == expected
+            if expected == "queued":
+                with _database() as db, db.begin():
+                    job = db.get(ProductExperiencePreview, task["preview_id"])
+                    assert utc(job.next_attempt_at) > now_utc()
+                    job.next_attempt_at = now_utc() - timedelta(seconds=1)
+        replay = send(client, "POST", path, owner, body, key=key)
     assert failed == replay and failed["quota"]["remaining_benefit_count"] == 1
-    assert len(calls) == 1
+    assert len(calls) == 3
     with _database() as db:
         balance = db.get(BenefitBalance, balance_id)
         assert (balance.reserved_count, balance.used_count) == (0, 0)
-    assert send(client, "POST", path, owner, body, key=uuid4())["status"] == "succeeded"
+    next_task = _submit_preview(client, path, owner, body, key=uuid4())
+    assert _run_queued_preview(client, path, owner, next_task)["status"] == "succeeded"
 
 
-def test_synchronous_preview_uses_earliest_grant(product_setup):
+def test_preview_worker_uses_earliest_grant(product_setup):
     client, admin, owner, _, old_balance_id, photo, product, version, *_ = _experience_setup(
         product_setup, units=2
     )
@@ -903,7 +930,9 @@ def test_synchronous_preview_uses_earliest_grant(product_setup):
         now = now_utc()
         db.get(BenefitGrant, grant_id).valid_until = now + timedelta(days=1)
     body = {"photo_id": photo, "product_id": product, "product_version_id": version}
-    first = send(client, "POST", f"{EXPERIENCES}/previews", owner, body, key=uuid4())
+    path = f"{EXPERIENCES}/previews"
+    task = _submit_preview(client, path, owner, body, key=uuid4())
+    first = _run_queued_preview(client, path, owner, task)
     assert first["quota"]["remaining_benefit_count"] == 1
     with _database() as db:
         early = db.get(BenefitBalance, early_balance_id)
@@ -927,33 +956,37 @@ def test_last_credit_is_checked_after_generation(product_setup, monkeypatch):
                 assert (balance.reserved_count, balance.used_count) == (0, 0)
             replay = send(client, "POST", path, owner, body, expected=202, key=key)
             assert replay["status"] == "processing"
-            completed[0] = send(client, "POST", path, owner, body, key=uuid4())
+            other = _submit_preview(client, path, owner, body, key=uuid4())
+            completed[0] = _run_queued_preview(client, path, owner, other)
         return generate(*args)
 
     monkeypatch.setattr(product_experience_generation, "_mock_images", generate_with_overlap)
-    rejected = send(client, "POST", path, owner, body, expected=409, key=key)
+    task = _submit_preview(client, path, owner, body, key=key)
+    rejected = _run_queued_preview(client, path, owner, task)
     assert completed[0]["status"] == "succeeded"
-    assert rejected["code"] == "benefit_quota_exhausted" and rejected.get("preview_url") is None
+    assert rejected["error_code"] == "benefit_quota_exhausted" and rejected["preview_url"] is None
     with _database() as db:
         balance = db.get(BenefitBalance, balance_id)
         assert (balance.reserved_count, balance.used_count) == (0, 1)
 
 
-def test_interrupted_preview_expires_without_charging(product_setup, monkeypatch):
+def test_interrupted_preview_expires_without_charging(product_setup):
     client, _, owner, _, balance_id, photo, product, version, *_ = _experience_setup(product_setup)
     body = {"photo_id": photo, "product_id": product, "product_version_id": version}
     path = f"{EXPERIENCES}/previews"
     key = uuid4()
-    with monkeypatch.context() as patch:
-        patch.setattr(product_experience_generation, "process_preview", lambda *args: None)
-        pending = send(client, "POST", path, owner, body, expected=202, key=key)
+    pending = _submit_preview(client, path, owner, body, key=key)
     with _database() as db:
+        claim = product_experience_generation.claim_preview(db)
+        assert claim[0] == pending["preview_id"]
         with db.begin():
             job = db.get(ProductExperiencePreview, pending["preview_id"])
             job.lease_until = now_utc() - timedelta(seconds=1)
+        assert send(client, "GET", f"{path}?status=processing", owner)["total"] == 0
+        assert send(client, "GET", f"{path}?status=failed", owner)["total"] == 1
         product_experience_generation.cleanup_product_experiences(db, ObjectStorageService("http://testserver"))
         job = db.get(ProductExperiencePreview, pending["preview_id"])
         balance = db.get(BenefitBalance, balance_id)
         assert job.status == "failed" and (balance.reserved_count, balance.used_count) == (0, 0)
-    replay = send(client, "POST", path, owner, body, expected=409, key=key)
+    replay = send(client, "POST", path, owner, body, key=key)
     assert replay["error_code"] == "preview_execution_expired"

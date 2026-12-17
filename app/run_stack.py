@@ -11,7 +11,7 @@ from threading import Event, Thread
 from time import monotonic, sleep
 
 
-WORKERS = ("memory_extraction", "memory_validation")
+WORKERS = ("memory_extraction", "memory_validation", "product_experience")
 
 
 def run_child(args: argparse.Namespace) -> None:

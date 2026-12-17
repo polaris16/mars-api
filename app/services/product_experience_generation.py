@@ -1,8 +1,9 @@
-"""同步生成换装图、核销权益并回收临时对象。"""
+"""领取换装任务、生成成图、核销权益并回收临时对象。"""
 
 import hashlib
 import logging
 from datetime import timedelta
+from uuid import uuid4
 
 from fastapi import HTTPException
 from PIL import Image, ImageDraw
@@ -62,7 +63,7 @@ def _round(db, round_id):
 
 def _failed(round_row, job, now, code):
     job.status, job.finished_at, job.error_code = "failed", now, code
-    job.lease_token = job.lease_until = None
+    job.next_attempt_at = job.lease_token = job.lease_until = None
     job.updated_at = round_row.updated_at = now
 
 
@@ -205,15 +206,63 @@ def _publish(db, claim, asset_id, image, provider_request_id=None):
         round_row.updated_at = now
 
 
-def _handle_failure(db, claim, code):
+def _handle_failure(db, claim, code, *, retryable=False):
     with db.begin():
         run = _locked_run(db, claim)
-        if run is not None:
+        if run is None:
+            return
+        _, job, now = run
+        if retryable and job.attempt_count < job.max_attempts:
+            job.status, job.error_code = "queued", None
+            job.next_attempt_at = now + timedelta(seconds=5 * job.attempt_count)
+            job.lease_token = job.lease_until = None
+            job.updated_at = now
+        else:
             _failed(*run, code)
+
+
+def claim_preview(db):
+    """短事务领取一条到期任务，提交租约后再访问供应商。"""
+    job = ProductExperiencePreview
+    round_row = ProductExperienceRound
+    with db.begin():
+        now = now_utc()
+        row = db.scalar(
+            select(job)
+            .join(round_row, round_row.id == job.round_id)
+            .where(
+                job.status == "queued",
+                job.next_attempt_at <= now,
+                job.attempt_count < job.max_attempts,
+                job.is_del.is_(False),
+                round_row.is_del.is_(False),
+                round_row.billing_mode == "automatic",
+                job.generation_options["charge_per_result"].as_boolean().is_(True),
+            )
+            .order_by(job.next_attempt_at, job.id)
+            .limit(1)
+            .with_for_update(of=job, skip_locked=True)
+        )
+        if row is None:
+            return None
+        row.status, row.next_attempt_at = "processing", None
+        row.lease_token, row.lease_until = uuid4(), now + LEASE_LENGTH
+        row.attempt_count += 1
+        row.updated_at = now
+        return row.id, row.round_id, row.lease_token
+
+
+def run_next_preview(db, storage):
+    claim = claim_preview(db)
+    if claim is None:
+        return False
+    process_preview(db, storage, claim)
+    return True
 
 
 def process_preview(db, storage, claim):
     settings = get_settings()
+    supplier_called = False
     try:
         inputs = _inputs(db, claim)
         if inputs is None:
@@ -231,6 +280,8 @@ def process_preview(db, storage, claim):
         if provider == "mock":
             image = _mock_images(photo, reference, storage, mode)
         elif provider == aliyun_try_on.PROVIDER:
+            # 发起付费调用后的超时可能已生成并计费，等待用户决定是否发起新任务。
+            supplier_called = True
             data, provider_request_id = aliyun_try_on.generate(settings, storage, photo, reference)
             image = _try_on_image(data)
         else:
@@ -249,7 +300,7 @@ def process_preview(db, storage, claim):
     except HTTPException as exc:
         LOGGER.info("Product preview %s failed with status %s", claim[0], exc.status_code)
         code = "preview_processing_failed" if exc.status_code >= 500 else "invalid_preview_input"
-        _handle_failure(db, claim, code)
+        _handle_failure(db, claim, code, retryable=exc.status_code >= 500 and not supplier_called)
 
 
 def cleanup_product_experiences(db, storage, *, limit=50) -> tuple[int, int]:

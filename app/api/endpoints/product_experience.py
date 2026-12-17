@@ -39,7 +39,7 @@ from app.schemas.product_experience import (
 )
 from app.services.product_catalog import ProductCatalogService
 from app.core.config import get_settings
-from app.services.benefit_common import BenefitError, missing
+from app.services.benefit_common import missing
 from app.services.product_experience import available_provider
 from app.services.product_experience_demo import (
     DEMO_PRODUCTS,
@@ -79,25 +79,16 @@ def authorize_product_photo(ctx: Context, storage: Storage, body: TryOnImageUplo
 @router.post(
     "/product-experiences/previews",
     tags=["产品体验"],
-    # [修改] 正常路径在当前请求中完成换装。
-    status_code=200,
+    status_code=202,
     response_model=PreviewView,
-    responses={202: {"model": PreviewView}},
+    responses={200: {"model": PreviewView}},
 )
 def submit_product_preview(
     ctx: Context, storage: Storage, idem: Key, body: PreviewInput, response: Response
 ):
     view = experiences.submit(ctx, storage, idem, body)
-    if view["status"] == "processing":
-        response.status_code = 202
-    elif view["status"] == "failed":
-        code = view["error_code"] or "preview_processing_failed"
-        status, detail = {
-            "benefit_quota_exhausted": (409, "换装权益已无可用次数"),
-            "invalid_preview_input": (422, "换装图片无法处理"),
-            "preview_execution_expired": (409, "换装任务已超时"),
-        }.get(code, (502, "换装生成失败"))
-        raise BenefitError(status, code, detail, extra=view)
+    if view["status"] in {"succeeded", "failed"}:
+        response.status_code = 200
     return view
 
 

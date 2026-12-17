@@ -10,7 +10,7 @@ from app.schemas.benefits import BenefitInput, Code, Id, Name, OrderIndex
 Mode = Literal["try_on", "scene_composite"]
 Angle = Literal["unspecified", "front", "side", "back", "detail"]
 ImageType = Literal["image/jpeg", "image/png"]
-PreviewStatus = Literal["processing", "succeeded", "failed"]
+PreviewStatus = Literal["queued", "processing", "succeeded", "failed"]
 VersionStatus = Literal["draft", "published", "retired"]
 NameSort = Literal["default", "name_asc", "name_desc"]
 CreatedSort = Literal["default", "created_at_asc", "created_at_desc"]
