@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool, field_validator, model_validator
 
 from app.schemas.attachment_upload import AttachmentItemFailed, AttachmentUploadItem
 from app.schemas.memory import PG_BIGINT_MAX
@@ -115,7 +115,7 @@ class TopicRecordingUpload(RegionalSourceUpload):
 
 
 class TopicRecordingComplete(RegionalSourceComplete, NarrationInput):
-    recorded_at: datetime | None = None
+    recorded_at: AwareDatetime | None = None
     is_private: StrictBool = False
     allow_external_processing: StrictBool = False
     allow_external_wish_analysis: StrictBool = False

@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -16,6 +17,13 @@ from app.schemas.memory import (
     UploadAuthorizationRequest,
     UploadCompleteRequest,
 )
+from app.schemas.regional_upload import (
+    FreeRecordingCompleteBatch,
+    OtherRecordingCompleteBatch,
+    SessionMaterialCompleteBatch,
+    UnifiedMaterialCompleteBatch,
+)
+from app.schemas.topic import TopicRecordingComplete
 from app.services.object_storage_service import ObjectStorageService
 
 
@@ -68,6 +76,39 @@ def test_fragment_create_accepts_text_and_uploaded_text_asset():
 
     assert typed_text.content_text == "A written memory"
     assert uploaded_text.source_asset_id == 19
+
+
+@pytest.mark.parametrize(
+    "schema, payload, nested",
+    [
+        (FragmentCreate, {"source_type": "text", "content_text": "memory"}, False),
+        (TopicRecordingComplete, {"client_file_id": uuid4()}, False),
+        (SessionMaterialCompleteBatch, {}, True),
+        (UnifiedMaterialCompleteBatch, {"session_id": 1}, True),
+        (FreeRecordingCompleteBatch, {}, True),
+        (OtherRecordingCompleteBatch, {}, True),
+    ],
+)
+def test_recorded_at_requires_timezone(schema, payload, nested):
+    def parse(value):
+        if nested:
+            body = {
+                **payload,
+                "items": [
+                    {"client_file_id": uuid4(), "purpose": "recording", "asset_id": 1,
+                     "recorded_at": value}
+                ],
+            }
+            return schema.model_validate(body).items[0].recorded_at
+        return schema.model_validate({**payload, "recorded_at": value}).recorded_at
+
+    with pytest.raises(ValidationError) as failure:
+        parse("2026-12-18T10:00:00")
+    assert any(item["type"] == "timezone_aware" for item in failure.value.errors())
+    expected = datetime(2026, 12, 18, 2, tzinfo=timezone.utc)
+    assert parse("2026-12-18T10:00:00+08:00") == expected
+    assert parse("2026-12-18T02:00:00Z") == expected
+    assert parse(None) is None
 
 
 @pytest.mark.parametrize(

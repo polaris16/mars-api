@@ -1456,8 +1456,11 @@ def test_late_raw_transcript_starts_extraction_once_and_preserves_evidence(extra
 
 def test_session_latest_recorded_at_tracks_live_fragments_after_backfill_and_delete(extraction_api):
     client, _ = extraction_api
-    latest = save_text(client, "最新一段", recorded_at="2020-02-02T10:00:00Z")
+    latest = save_text(client, "最新一段", recorded_at="2020-02-02T18:00:00+08:00")
     older = save_text(client, "补录旧内容", recorded_at="2020-01-01T10:00:00Z")
+    assert datetime.fromisoformat(latest["recorded_at"]).replace(tzinfo=timezone.utc) == datetime(
+        2020, 2, 2, 10, tzinfo=timezone.utc
+    )
 
     def summary():
         reply = client.get(SESSION, headers=OWNER).json()

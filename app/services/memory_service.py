@@ -1580,7 +1580,12 @@ class MemoryService:
                 transcript_raw=body.transcript_raw,
                 client_request_key=request_key,
                 client_request_hash=request_hash,
-                recorded_at=body.recorded_at or datetime.now(timezone.utc),
+                # [修改] 输入必须带时区，统一转换为 UTC 后持久化。
+                recorded_at=(
+                    body.recorded_at.astimezone(timezone.utc)
+                    if body.recorded_at is not None
+                    else datetime.now(timezone.utc)
+                ),
                 created_by=user.id,
                 updated_by=user.id,
             )

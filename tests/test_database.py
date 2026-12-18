@@ -40,6 +40,10 @@ def test_settings_load_dotenv_and_environment_override(tmp_path, monkeypatch):
     assert settings.database_url.username == "test-user"
     assert settings.database_url.database == "test-db"
     assert settings.database_url.password == password
+    assert settings.database_connect_args == {
+        "connect_timeout": settings.db_connect_timeout,
+        "options": "-c timezone=UTC",
+    }
     assert password not in repr(settings)
     assert password not in str(settings.database_url)
 

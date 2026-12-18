@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.list_sort import NameSort
 
@@ -31,7 +31,7 @@ class RelationshipCreateRequest(BaseModel):
     relationship_label: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None
     ) = None
-    valid_until: datetime | None = None
+    valid_until: AwareDatetime | None = None
 
 
 class RelationshipRecordResponse(BaseModel):

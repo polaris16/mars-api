@@ -57,8 +57,14 @@ def test_expired_relationship_is_listed_as_expired_and_can_be_reinvited(
         "relation_code": "sibling_of",
     }
     expiry = Clock.current + timedelta(hours=1)
+    # 无时区时刻应在请求校验阶段被拒绝，明确偏移后才创建关系。
+    assert client.post(
+        url, headers=alice, json={**payload, "valid_until": expiry.replace(tzinfo=None).isoformat()}
+    ).status_code == 422
     invitation = client.post(
-        url, headers=alice, json={**payload, "valid_until": expiry.isoformat()}
+        url, headers=alice, json={**payload, "valid_until": expiry.astimezone(
+            timezone(timedelta(hours=8))
+        ).isoformat()}
     )
     assert invitation.status_code == 201, invitation.text
     action_url = f"{url}/{invitation.json()['relationship_id']}"

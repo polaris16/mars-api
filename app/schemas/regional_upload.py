@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
 from app.schemas.attachment_upload import (
     AttachmentAlreadyBound,
@@ -142,7 +142,7 @@ class SessionAttachmentComplete(RegionalAttachmentCompleteItem):
 class SessionSourceComplete(RegionalSourceComplete, NarrationInput):
     purpose: Literal["recording", "source"]
     asset_id: int = Field(gt=0, le=PG_BIGINT_MAX)
-    recorded_at: datetime | None = None
+    recorded_at: AwareDatetime | None = None
     content_text: str | None = None
     transcript_raw: str | None = None
     transcript_segments: list[TranscriptSegment] = Field(default_factory=list, max_length=10_000)

@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import (
     AliasChoices,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -180,7 +181,7 @@ class FragmentCreate(NarrationInput):
     source_asset_id: int | None = None
     content_text: str | None = None
     transcript_raw: str | None = None
-    recorded_at: datetime | None = None
+    recorded_at: AwareDatetime | None = None
     allow_external_processing: StrictBool = False
     is_private: StrictBool = False  # [新增] 单段录音隐私，由新版 App 明确提交。
     allow_external_wish_analysis: StrictBool = False

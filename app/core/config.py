@@ -163,6 +163,11 @@ class Settings(BaseSettings):
             database=self.postgres_database,
         )
 
+    @property
+    def database_connect_args(self) -> dict[str, int | str]:
+        """为应用及迁移连接统一配置 PostgreSQL 会话时区。"""
+        return {"connect_timeout": self.db_connect_timeout, "options": "-c timezone=UTC"}
+
 
 @lru_cache
 def get_settings() -> Settings:

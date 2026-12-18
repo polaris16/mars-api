@@ -17,7 +17,7 @@ engine = create_engine(
     max_overflow=settings.db_max_overflow,
     pool_timeout=settings.db_pool_timeout,
     pool_recycle=settings.db_pool_recycle,
-    connect_args={"connect_timeout": settings.db_connect_timeout},
+    connect_args=settings.database_connect_args,
     echo=settings.db_echo,
     hide_parameters=True,
 )
