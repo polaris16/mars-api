@@ -383,6 +383,15 @@ def test_public_details_and_private_marks_follow_availability(benefits):
     assert payload["message_to_users"] == "很高兴见到您"
     assert not payload["is_marked"] and not payload["can_book"] and not payload["can_consult"]
     assert "identity_upload_status" not in payload and "photo_asset_id" not in payload
+    # 伙伴优先预约页只传权益，使用全部匹配地点的可约时间。
+    by_balance = send(client, "GET", f"{details}?balance_id={balance}", customer)
+    candidates = send(
+        client, "GET", f"{USER}/benefit-balances/{balance}/youth-partners", customer
+    )["items"]
+    assert by_balance["can_book"]
+    assert by_balance["earliest_start_at"] == candidates[0]["earliest_start_at"]
+    assert by_balance["availability_label"] == candidates[0]["availability_label"]
+    send(client, "GET", f"{details}?balance_id={balance}", partner, expected=404)
     slot_details = f"{details}?balance_id={balance}&location_id={location['location_id']}"
     assert send(client, "GET", slot_details, customer)["can_book"]
     send(client, "GET", slot_details, partner, expected=404)

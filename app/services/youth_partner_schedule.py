@@ -544,6 +544,36 @@ def availability_label(start, now, zone):
     return "this_week" if day <= today + timedelta(days=6 - today.weekday()) else "later"
 
 
+def earliest_partner_availability(
+    db, partner, locations, version, grant, now, *, balance, location=None
+):
+    """列表与详情共用的最早可约时间和展示标签。"""
+    if not locations:
+        return None, None
+    if location is not None:
+        slot = next(
+            available_slots(db, partner, location, version, grant, now, first_only=True),
+            None,
+        )
+        zone = _zone(location.time_zone)
+    else:
+        slot = min(
+            (
+                candidate
+                for candidate, _ in partner_booking_slots(
+                    db, partner, locations, version, grant, now, balance=balance, first_only=True
+                )
+            ),
+            default=None,
+            key=lambda candidate: candidate["starts_at"],
+        )
+        zone = partner_calendar_zone(partner)
+    if slot is None:
+        return None, None
+    earliest = slot["starts_at"]
+    return earliest, availability_label(earliest, now, zone)
+
+
 def public_service_labels(db, page_ids, current_version_id=None):
     service_labels = defaultdict(list)
     for partner_id, service_id, name in db.execute(
@@ -609,31 +639,10 @@ def list_partners(
         now = now_utc()
         eligible = []
         for partner, allowed in candidates:
-            earliest, label = None, None
-            if location:
-                slot = next(
-                    available_slots(
-                        ctx.db, partner, location, version, grant, now, first_only=True
-                    ),
-                    None,
-                )
-                zone = _zone(location.time_zone)
-            else:
-                slot = min(
-                    (
-                        candidate
-                        for candidate, _ in partner_booking_slots(
-                            ctx.db, partner, allowed, version, grant, now, balance=balance,
-                            first_only=True,
-                        )
-                    ),
-                    default=None,
-                    key=lambda candidate: candidate["starts_at"],
-                )
-                zone = partner_calendar_zone(partner)
-            if slot:
-                earliest = slot["starts_at"]
-                label = availability_label(earliest, now, zone)
+            # [修改] 与伙伴详情共用可约摘要。
+            earliest, label = earliest_partner_availability(
+                ctx.db, partner, allowed, version, grant, now, balance=balance, location=location
+            )
             if not today_only or label == "today":
                 eligible.append((partner, earliest, label))
         if today_only:

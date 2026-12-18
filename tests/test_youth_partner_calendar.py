@@ -22,7 +22,7 @@ from app.models import (
     YouthPartnerProfile,
     YouthPartnerService,
 )
-from app.services import youth_partner_calendar, youth_partner_schedule
+from app.services import youth_partner_calendar, youth_partner_details, youth_partner_schedule
 from test_benefit_flows import FULFILL, USER, benefits, send
 from test_user_relationships import client
 from test_youth_partner_flows import prepare
@@ -278,11 +278,19 @@ def test_partner_candidates_filter_by_region_and_today_before_paging(benefits, m
     now = start.replace(hour=23, minute=30) - timedelta(days=1)
     monkeypatch.setattr(youth_partner_schedule, "now_utc", lambda: now.astimezone(timezone.utc))
     monkeypatch.setattr(youth_partner_calendar, "now_utc", lambda: now.astimezone(timezone.utc))
+    monkeypatch.setattr(youth_partner_details, "now_utc", lambda: now.astimezone(timezone.utc))
     partners = f"{USER}/benefit-balances/{balance}/youth-partners"
     default = send(client, "GET", f"{partners}?page_size=1", customer)
     assert default["total"] == 2
     card = default["items"][0]
     assert (card["partner_id"], card["availability_label"]) == (partner_id, "tomorrow")
+    details = f"/api/youth-partners/{partner_id}?balance_id={balance}"
+    detail = send(client, "GET", details, customer)
+    assert detail["can_book"] and detail["earliest_start_at"] == card["earliest_start_at"]
+    assert detail["availability_label"] == card["availability_label"]
+    for area in ("A1", "A2"):
+        unavailable = send(client, "GET", f"/api/youth-partners/{extra[area]}?balance_id={balance}", customer)
+        assert not unavailable["can_book"] and unavailable["earliest_start_at"] is None
     later = send(client, "GET", f"{partners}?page=2&page_size=1", customer)["items"][0]
     assert later["partner_id"] == extra["A1"]
     assert later["earliest_start_at"] is None and later["availability_label"] is None
@@ -295,6 +303,7 @@ def test_partner_candidates_filter_by_region_and_today_before_paging(benefits, m
     now = start.replace(hour=0, minute=1)
     today = send(client, "GET", f"{partners}?available_today=true&page_size=1", customer)
     assert today["total"] == 1 and today["items"][0]["availability_label"] == "today"
+    assert send(client, "GET", details, customer)["availability_label"] == "today"
     options = send(client, "GET", f"{partners}/{partner_id}/booking-options", customer)
     assert datetime.fromisoformat(today["items"][0]["earliest_start_at"]) == datetime.fromisoformat(
         options["days"][0]["slots"][0]["starts_at"]
@@ -305,6 +314,7 @@ def test_partner_candidates_filter_by_region_and_today_before_paging(benefits, m
     send(client, "PUT", place_path, admin, {"items": []})
     no_locations = send(client, "GET", partners, customer)
     assert no_locations["total"] == 0 and no_locations["items"] == []
+    assert not send(client, "GET", details, customer)["can_book"]
 
 
 def test_booking_calendar_groups_published_starts_in_location_time_zone(benefits):

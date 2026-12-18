@@ -9,7 +9,6 @@ from app.models import (
     YouthPartnerMark,
     YouthPartnerProfile,
 )
-from app.schemas.youth_partners import zone_for
 from app.services.benefit_common import (
     BenefitError,
     active_row,
@@ -24,14 +23,15 @@ from app.services.benefit_common import (
 )
 from app.services.youth_partner_profiles import public_profile
 from app.services.youth_partner_schedule import (
-    availability_label,
-    available_slots,
     balance_for,
+    earliest_partner_availability,
     eligible_partners,
     location_for,
+    partner_locations,
     public_partners,
     public_service_labels,
     rating_stats,
+    service_locations,
 )
 
 
@@ -47,26 +47,25 @@ def _availability(ctx, partner, balance_id, location_id):
     location = location_for(ctx, grant.id, location_id) if location_id else None
     now = now_utc()
     if (
-        not location
-        or location.area_code not in partner.service_area_codes
-        or partner.user_id == ctx.actor_id
+        partner.user_id == ctx.actor_id
         or not utc(grant.valid_from) <= now < utc(grant.valid_until)
         or balance.reserved_count + balance.used_count >= balance.granted_count
     ):
         return {}
     if not ctx.db.scalar(eligible_partners(version.id).where(YouthPartnerProfile.id == partner.id)):
         return {}
-    slot = next(
-        available_slots(ctx.db, partner, location, version, grant, now, first_only=True), None
+    # [修改] 仅提供权益时，从该权益允许的地点中计算最早档期。
+    locations = [location] if location else service_locations(ctx.db, grant.id)
+    allowed = partner_locations(partner, locations)
+    earliest, label = earliest_partner_availability(
+        ctx.db, partner, allowed, version, grant, now, balance=balance, location=location
     )
-    if slot is None:
+    if earliest is None:
         return {}
     return {
-        "earliest_start_at": slot["starts_at"],
+        "earliest_start_at": earliest,
         "can_book": True,
-        "availability_label": availability_label(
-            slot["starts_at"], now, zone_for(location.time_zone)
-        ),
+        "availability_label": label,
     }
 
 
