@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.db.database import get_db
 from app.main import app
@@ -294,6 +294,28 @@ def test_partner_candidates_filter_by_region_and_today_before_paging(benefits, m
     later = send(client, "GET", f"{partners}?page=2&page_size=1", customer)["items"][0]
     assert later["partner_id"] == extra["A1"]
     assert later["earliest_start_at"] is None and later["availability_label"] is None
+    # 同一页多个伙伴只批量读取一次开放窗口、已发布日历和双方占用。
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        engine = db.get_bind()
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement.lower())
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        combined = send(client, "GET", f"{partners}?page_size=20", customer)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert [
+        (i["partner_id"], i["earliest_start_at"], i["availability_label"]) for i in combined["items"]
+    ] == [
+        (i["partner_id"], i["earliest_start_at"], i["availability_label"]) for i in (card, later)
+    ]
+    assert sum("from t_youth_partner_availability" in stmt for stmt in statements) == 1
+    assert sum("from t_youth_partner_calendar_day" in stmt for stmt in statements) == 1
+    assert sum("from t_media_asset" in stmt for stmt in statements) == 1
+    assert sum("from t_benefit_service_order" in stmt for stmt in statements) == 2
     assert send(client, "GET", f"{partners}?available_today=true", customer)["total"] == 0
     at_location = send(client, "GET", (
         f"{partners}?available_today=true&location_id={location['location_id']}"

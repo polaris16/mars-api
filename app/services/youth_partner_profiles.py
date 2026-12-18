@@ -80,6 +80,11 @@ def _identity(ctx, partner_id):
 
 def public_profile(db, row, storage):
     asset = db.get(MediaAsset, row.photo_asset_id) if row.photo_asset_id else None
+    return render_public_profile(row, asset, storage)
+
+
+def render_public_profile(row, asset, storage):
+    """共用公开资料和照片校验，调用方可以批量读取照片。"""
     photo = (
         image_link(asset, storage)
         if asset

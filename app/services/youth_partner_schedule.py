@@ -2,7 +2,8 @@
 
 import json
 from collections import defaultdict
-from datetime import datetime, time, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import and_, func, or_, select
 
@@ -17,6 +18,7 @@ from app.models import (
     BenefitServiceOrder,
     BenefitServiceVersion,
     BenefitStaff,
+    MediaAsset,
     User,
     YouthPartnerAvailability,
     YouthPartnerBooking,
@@ -41,7 +43,7 @@ from app.services.benefit_common import (
     utc,
 )
 from app.services.benefit_orders import BenefitOrderService
-from app.services.youth_partner_profiles import partner_for_user, public_profile
+from app.services.youth_partner_profiles import partner_for_user, render_public_profile
 
 STEP = timedelta(minutes=15)
 MIN_LEAD = timedelta(minutes=30)
@@ -53,12 +55,31 @@ LOCATION_FIELDS = (
 
 
 def balance_for(ctx, balance_id, *, lock=False, require_available=True):
-    balance = active_row(ctx.db, BenefitBalance, balance_id, lock=lock)
-    grant = active_row(ctx.db, BenefitGrant, balance.grant_id)
+    if lock:
+        balance = active_row(ctx.db, BenefitBalance, balance_id, lock=True)
+        grant = active_row(ctx.db, BenefitGrant, balance.grant_id)
+        item = active_row(ctx.db, BenefitPackageItem, balance.package_item_id)
+        version = active_row(ctx.db, BenefitServiceVersion, item.service_version_id)
+    else:
+        # [修改] 只读预约查询一次取完整的权益链路。
+        found = ctx.db.execute(
+            select(BenefitBalance, BenefitGrant, BenefitServiceVersion)
+            .join(BenefitGrant, BenefitGrant.id == BenefitBalance.grant_id)
+            .join(BenefitPackageItem, BenefitPackageItem.id == BenefitBalance.package_item_id)
+            .join(BenefitServiceVersion, BenefitServiceVersion.id == BenefitPackageItem.service_version_id)
+            .where(
+                BenefitBalance.id == balance_id,
+                BenefitBalance.is_del.is_(False),
+                BenefitGrant.is_del.is_(False),
+                BenefitPackageItem.is_del.is_(False),
+                BenefitServiceVersion.is_del.is_(False),
+            )
+        ).one_or_none()
+        if found is None:
+            raise missing()
+        balance, grant, version = found
     if grant.status != "claimed" or grant.recipient_user_id != ctx.actor_id:
         raise missing()
-    item = active_row(ctx.db, BenefitPackageItem, balance.package_item_id)
-    version = active_row(ctx.db, BenefitServiceVersion, item.service_version_id)
     if version.appointment_handler != "youth_partner":
         raise conflict("benefit_fulfillment_unavailable", "该权益未配置青年伙伴预约")
     if require_available:
@@ -148,18 +169,16 @@ def manage_locations(ctx, enterprise_id, grant_id, body=None):
         return [location_view(row, keys) for row in service_locations(ctx.db, grant.id)]
 
 
-def busy_windows(db, user_id, first, last, now, *, exclude_id=None):
-    """普通预约和青年伙伴预约采用相同的服务者占用检测。"""
+def _busy_query(first, last, now):
     first, last = utc(first), utc(last)
     order, booking = BenefitServiceOrder, YouthPartnerBooking
     start = func.coalesce(booking.blocking_start_at, order.scheduled_start_at)
     end = func.coalesce(booking.blocking_end_at, order.scheduled_end_at)
-    query = (
-        select(start, end)
+    return (
+        select(order.assignee_user_id, start, end)
         .select_from(order)
         .outerjoin(booking, and_(booking.service_order_id == order.id, booking.is_del.is_(False)))
         .where(
-            order.assignee_user_id == user_id,
             order.is_del.is_(False),
             order.status.in_(("reserved", "in_progress")),
             start < last,
@@ -169,10 +188,17 @@ def busy_windows(db, user_id, first, last, now, *, exclude_id=None):
                 _valid_youth_hold(now),
             ),
         )
+        .order_by(start)
     )
+
+
+def busy_windows(db, user_id, first, last, now, *, exclude_id=None):
+    """普通预约和青年伙伴预约采用相同的服务者占用检测。"""
+    order = BenefitServiceOrder
+    query = _busy_query(first, last, now).where(order.assignee_user_id == user_id)
     if exclude_id is not None:
         query = query.where(order.id != exclude_id)
-    return [(utc(a), utc(b)) for a, b in db.execute(query.order_by(start))]
+    return [(utc(a), utc(b)) for _, a, b in db.execute(query)]
 
 
 def _valid_youth_hold(now):
@@ -219,20 +245,23 @@ def protected_youth_starts(db, user_id, first, last, now):
     return {utc(start) for start in db.scalars(query)}
 
 
-def _opening_rows(db, partner_id, first, last):
+def _opening_query(first, last):
     model = YouthPartnerAvailability
-    return list(
-        db.scalars(
-            select(model)
-            .where(
-                model.partner_id == partner_id,
-                model.is_del.is_(False),
-                model.starts_at < last,
-                model.ends_at > first,
-            )
-            .order_by(model.starts_at, model.id)
+    return (
+        select(model)
+        .where(
+            model.is_del.is_(False),
+            model.starts_at < last,
+            model.ends_at > first,
         )
+        .order_by(model.starts_at, model.id)
     )
+
+
+def _opening_rows(db, partner_id, first, last):
+    return list(db.scalars(_opening_query(first, last).where(
+        YouthPartnerAvailability.partner_id == partner_id
+    )))
 
 
 def _merged(ranges):
@@ -258,20 +287,28 @@ def _zone(value):
         raise BenefitError(422, "invalid_time_zone", str(exc)) from exc
 
 
+def _published_bounds(partner, first, last):
+    zone = _zone(partner.calendar_time_zone)
+    return first.astimezone(zone).date(), (last - timedelta(microseconds=1)).astimezone(zone).date()
+
+
+def _published_query(start_day, end_day):
+    day = YouthPartnerCalendarDay
+    return select(day).where(
+        day.schedule_date.between(start_day, end_day),
+        day.is_del.is_(False),
+    )
+
+
 def published_days(db, partner, first, last):
     if not partner.calendar_time_zone:
         return {}
-    zone = _zone(partner.calendar_time_zone)
-    start_day = first.astimezone(zone).date()
-    end_day = (last - timedelta(microseconds=1)).astimezone(zone).date()
-    day = YouthPartnerCalendarDay
+    start_day, end_day = _published_bounds(partner, first, last)
     return {
         row.schedule_date: row
         for row in db.scalars(
-            select(day).where(
-                day.partner_id == partner.id,
-                day.schedule_date.between(start_day, end_day),
-                day.is_del.is_(False),
+            _published_query(start_day, end_day).where(
+                YouthPartnerCalendarDay.partner_id == partner.id
             )
         )
     }
@@ -411,6 +448,63 @@ def schedule_bounds(location, now):
     return zone, first, last
 
 
+@dataclass
+class BookingScheduleData:
+    openings: dict[int, list[tuple[datetime, datetime]]]
+    published: dict[int, dict[date, YouthPartnerCalendarDay]]
+    provider_busy: dict[int, list[tuple[datetime, datetime]]]
+    customer_busy: list[tuple[datetime, datetime]]
+
+
+def load_booking_schedule_data(db, partners, locations, grant, now):
+    """批量读取各地点时区和通勤缓冲覆盖的时间范围。"""
+    openings, published, provider_busy = defaultdict(list), defaultdict(dict), defaultdict(list)
+    if not partners or not locations:
+        return BookingScheduleData(openings, published, provider_busy, [])
+
+    bounds = [(location, *schedule_bounds(location, now)[1:]) for location in locations]
+    first = min(start for _, start, _ in bounds)
+    last = max(end for _, _, end in bounds)
+    extended_first = min(
+        start - timedelta(minutes=location.travel_before_minutes)
+        for location, start, _ in bounds
+    )
+    extended_last = max(
+        end + timedelta(minutes=location.travel_after_minutes)
+        for location, _, end in bounds
+    )
+    partner_ids = [partner.id for partner in partners]
+    user_ids = [partner.user_id for partner in partners]
+    for row in db.scalars(
+        _opening_query(extended_first, extended_last).where(
+            YouthPartnerAvailability.partner_id.in_(partner_ids)
+        )
+    ):
+        openings[row.partner_id].append((utc(row.starts_at), utc(row.ends_at)))
+
+    calendar_partners = [partner for partner in partners if partner.calendar_time_zone]
+    if calendar_partners:
+        date_bounds = [_published_bounds(partner, first, last) for partner in calendar_partners]
+        for row in db.scalars(
+            _published_query(
+                min(start for start, _ in date_bounds), max(end for _, end in date_bounds)
+            ).where(YouthPartnerCalendarDay.partner_id.in_([p.id for p in calendar_partners]))
+        ):
+            published[row.partner_id][row.schedule_date] = row
+    for user_id, start, end in db.execute(
+        _busy_query(extended_first, extended_last, now).where(
+            BenefitServiceOrder.assignee_user_id.in_(user_ids)
+        )
+    ):
+        provider_busy[user_id].append((utc(start), utc(end)))
+    customer_busy = recipient_windows(db, grant.recipient_user_id, first, last, now)
+    return BookingScheduleData(openings, published, provider_busy, customer_busy)
+
+
+def _overlapping_windows(windows, first, last):
+    return [(start, end) for start, end in windows if start < last and end > first]
+
+
 def _start_times(first, last, zone, calendar_zone, managed, openings, before, after, duration):
     published = sorted(utc(start) for row in managed.values() for start in row.booking_starts)
     for origin, close in openings:
@@ -430,21 +524,37 @@ def _start_times(first, last, zone, calendar_zone, managed, openings, before, af
         yield from sorted(candidates)
 
 
-def classify_slots(db, partner, location, version, grant, now, *, balance=None):
+def classify_slots(db, partner, location, version, grant, now, *, balance=None, schedule_data=None):
     zone, first, last = schedule_bounds(location, now)
     duration = timedelta(minutes=version.offline_duration_minutes)
     before = timedelta(minutes=location.travel_before_minutes)
     after = timedelta(minutes=location.travel_after_minutes)
-    opening = _merged(
-        [
+    if schedule_data is None:
+        opening = _merged([
             (utc(row.starts_at), utc(row.ends_at))
             for row in _opening_rows(db, partner.id, first - before, last + after)
-        ]
-    )
-    managed = published_days(db, partner, first, last)
+        ])
+        managed = published_days(db, partner, first, last)
+        provider_busy = busy_windows(db, partner.user_id, first - before, last + after, now)
+        customer_busy = recipient_windows(db, grant.recipient_user_id, first, last, now)
+    else:
+        # 使用与单伙伴查询一致的各地点边界裁剪批量读取的数据。
+        opening = _merged(_overlapping_windows(
+            schedule_data.openings.get(partner.id, []), first - before, last + after
+        ))
+        managed = {}
+        if partner.calendar_time_zone:
+            start_day, end_day = _published_bounds(partner, first, last)
+            managed = {
+                day: row
+                for day, row in schedule_data.published.get(partner.id, {}).items()
+                if start_day <= day <= end_day
+            }
+        provider_busy = _overlapping_windows(
+            schedule_data.provider_busy.get(partner.user_id, []), first - before, last + after
+        )
+        customer_busy = _overlapping_windows(schedule_data.customer_busy, first, last)
     calendar_zone = _zone(partner.calendar_time_zone) if partner.calendar_time_zone else zone
-    provider_busy = busy_windows(db, partner.user_id, first - before, last + after, now)
-    customer_busy = recipient_windows(db, grant.recipient_user_id, first, last, now)
     valid_from, valid_until = utc(grant.valid_from), utc(grant.valid_until)
     no_quota = (
         balance is not None and balance.used_count + balance.reserved_count >= balance.granted_count
@@ -470,8 +580,8 @@ def classify_slots(db, partner, location, version, grant, now, *, balance=None):
         yield {"starts_at": start, "ends_at": finish, "status": status, "reason": reason}
 
 
-def available_slots(db, partner, location, version, grant, now, *, first_only=False):
-    for slot in classify_slots(db, partner, location, version, grant, now):
+def available_slots(db, partner, location, version, grant, now, *, first_only=False, schedule_data=None):
+    for slot in classify_slots(db, partner, location, version, grant, now, schedule_data=schedule_data):
         if slot["status"] == "available":
             yield {key: slot[key] for key in ("starts_at", "ends_at")}
             if first_only:
@@ -479,12 +589,14 @@ def available_slots(db, partner, location, version, grant, now, *, first_only=Fa
 
 
 def partner_booking_slots(
-    db, partner, locations, version, grant, now, *, balance=None, first_only=False
+    db, partner, locations, version, grant, now, *, balance=None, first_only=False, schedule_data=None
 ):
     """按伙伴日历时区筛选时段，相同计算规则的地点共用一次排班查询。"""
     zone = partner_calendar_zone(partner)
     today = now.astimezone(zone).date()
     end_day = today + timedelta(days=HORIZON_DAYS)
+    if schedule_data is None:
+        schedule_data = load_booking_schedule_data(db, [partner], locations, grant, now)
     by_rule = defaultdict(list)
     for location in locations:
         rule = (location.time_zone, location.travel_before_minutes, location.travel_after_minutes)
@@ -492,7 +604,9 @@ def partner_booking_slots(
 
     for group in by_rule.values():
         location_ids = [location.id for location in group]
-        for slot in classify_slots(db, partner, group[0], version, grant, now, balance=balance):
+        for slot in classify_slots(
+            db, partner, group[0], version, grant, now, balance=balance, schedule_data=schedule_data
+        ):
             day = slot["starts_at"].astimezone(zone).date()
             if slot["status"] == "available" and today <= day < end_day:
                 yield slot, location_ids
@@ -545,14 +659,16 @@ def availability_label(start, now, zone):
 
 
 def earliest_partner_availability(
-    db, partner, locations, version, grant, now, *, balance, location=None
+    db, partner, locations, version, grant, now, *, balance, location=None, schedule_data=None
 ):
     """列表与详情共用的最早可约时间和展示标签。"""
     if not locations:
         return None, None
     if location is not None:
         slot = next(
-            available_slots(db, partner, location, version, grant, now, first_only=True),
+            available_slots(
+                db, partner, location, version, grant, now, first_only=True, schedule_data=schedule_data
+            ),
             None,
         )
         zone = _zone(location.time_zone)
@@ -561,7 +677,8 @@ def earliest_partner_availability(
             (
                 candidate
                 for candidate, _ in partner_booking_slots(
-                    db, partner, locations, version, grant, now, balance=balance, first_only=True
+                    db, partner, locations, version, grant, now,
+                    balance=balance, first_only=True, schedule_data=schedule_data,
                 )
             ),
             default=None,
@@ -636,12 +753,22 @@ def list_partners(
             )
         if not today_only:
             candidates = candidates[offset : offset + size]
+        if not candidates:
+            return page_data([], page, size, 0 if today_only else total)
         now = now_utc()
+        # 普通列表在分页后读取档期，「今日可约」按筛选条件先计算候选。
+        location_by_id = {
+            place.id: place for _, allowed in candidates for place in allowed
+        }
+        schedule_data = load_booking_schedule_data(
+            ctx.db, [partner for partner, _ in candidates], list(location_by_id.values()), grant, now
+        )
         eligible = []
         for partner, allowed in candidates:
             # [修改] 与伙伴详情共用可约摘要。
             earliest, label = earliest_partner_availability(
-                ctx.db, partner, allowed, version, grant, now, balance=balance, location=location
+                ctx.db, partner, allowed, version, grant, now,
+                balance=balance, location=location, schedule_data=schedule_data,
             )
             if not today_only or label == "today":
                 eligible.append((partner, earliest, label))
@@ -649,15 +776,22 @@ def list_partners(
             total = len(eligible)
             eligible = eligible[offset : offset + size]
         page_ids = [partner.id for partner, _, _ in eligible]
+        if not page_ids:
+            return page_data([], page, size, total)
         if sort != "rating_desc":
             stats = rating_stats(ctx.db, page_ids)
         service_labels = public_service_labels(ctx.db, page_ids, version.id)
+        photo_ids = {p.photo_asset_id for p, _, _ in eligible if p.photo_asset_id is not None}
+        photos = {
+            asset.id: asset
+            for asset in ctx.db.scalars(select(MediaAsset).where(MediaAsset.id.in_(photo_ids)))
+        } if photo_ids else {}
         results = []
         for partner, earliest, label in eligible:
             count, mean, rating_count = stats.get(partner.id, (0, None, 0))
             results.append(
                 {
-                    **public_profile(ctx.db, partner, storage),
+                    **render_public_profile(partner, photos.get(partner.photo_asset_id), storage),
                     "partner_id": partner.id,
                     "service_version_id": version.id,
                     "services": service_labels[partner.id],
