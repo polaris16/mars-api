@@ -5,7 +5,6 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import select
 
 from app.models import (
-    YouthPartnerAvailability,
     YouthPartnerAvailabilityTemplate,
     YouthPartnerCalendarDay,
 )
@@ -20,6 +19,7 @@ from app.services.benefit_common import (
     utc,
 )
 from app.services.benefit_orders import BenefitOrderService
+from app.services.service_location_changes import lock_location_change_resources, suspend_schedule_conflicts
 from app.services.youth_partner_profiles import partner_for_user
 from app.services.youth_partner_schedule import (
     DEFAULT_CALENDAR_ZONE,
@@ -28,18 +28,23 @@ from app.services.youth_partner_schedule import (
     _merged,
     _opening_rows,
     _zone,
+    availability_plan,
     balance_for,
     busy_windows,
     classify_slots,
     eligible_partner,
     location_for,
     location_view,
+    load_selected_locations,
     partner_booking_slots,
     partner_calendar_zone,
     partner_locations,
     protected_youth_starts,
+    protect_booked_locations,
     published_days,
     service_locations,
+    replace_availability_windows,
+    validate_location_windows,
 )
 
 TEMPLATE_KINDS = ("workday", "restday")
@@ -69,7 +74,8 @@ def _clock(minutes):
 def _local_plan(body):
     return (
         [
-            {"start_minute": _minutes(w.start_local), "end_minute": _minutes(w.end_local)}
+            {"start_minute": _minutes(w.start_local), "end_minute": _minutes(w.end_local),
+             "service_location_ids": w.service_location_ids}
             for w in body.windows
         ],
         [_minutes(value) for value in body.booking_start_times],
@@ -82,7 +88,8 @@ def _template_view(kind, row):
         "kind": kind,
         "is_configured": is_configured,
         "windows": [
-            {"start_local": _clock(w["start_minute"]), "end_local": _clock(w["end_minute"])}
+            {"start_local": _clock(w["start_minute"]), "end_local": _clock(w["end_minute"]),
+             "service_location_ids": w.get("service_location_ids")}
             for w in row.windows
         ]
         if is_configured
@@ -106,6 +113,7 @@ def list_templates(ctx):
 def save_template(ctx, kind, body):
     with ctx.db.begin():
         partner = _partner(ctx, write=True)
+        load_selected_locations(ctx.db, partner, {location_id for w in body.windows for location_id in w.service_location_ids})
         table = YouthPartnerAvailabilityTemplate
         row = ctx.db.get(table, (partner.id, kind))
         if row is None:
@@ -143,7 +151,7 @@ def _absolute(day, minute, zone):
 
 def _dated_plan(day, windows, starts, zone):
     ranges = [
-        (_absolute(day, w["start_minute"], zone), _absolute(day, w["end_minute"], zone))
+        (_absolute(day, w["start_minute"], zone), _absolute(day, w["end_minute"], zone), w.get("service_location_ids"))
         for w in windows
     ]
     return ranges, [_absolute(day, minute, zone) for minute in starts]
@@ -155,8 +163,9 @@ def _day_output(day, row, openings, busy, zone):
         {
             "start_local": max(a, first).astimezone(zone).strftime("%H:%M"),
             "end_local": "24:00" if b >= last else b.astimezone(zone).strftime("%H:%M"),
+            "service_location_ids": ids,
         }
-        for a, b in openings
+        for a, b, ids in openings
         if a < last and first < b
     ]
     occupied = [
@@ -192,7 +201,7 @@ def get_calendar(ctx, from_date, to_date):
         last = _day_bounds(to_date, zone)[1]
         published = published_days(ctx.db, partner, first, last)
         openings = [
-            (utc(row.starts_at), utc(row.ends_at))
+            availability_plan(row)
             for row in _opening_rows(ctx.db, partner.id, first, last)
         ]
         busy = busy_windows(ctx.db, partner.user_id, first, last, now_utc())
@@ -205,7 +214,7 @@ def get_calendar(ctx, from_date, to_date):
         }
 
 
-def _publish(ctx, partner, day, zone, version, windows, starts, now):
+def _publish(ctx, partner, day, zone, version, windows, starts, now, resources, locations=None):
     db = ctx.db
     _editable_date(day, zone, now)
     first, last = _day_bounds(day, zone)
@@ -214,35 +223,21 @@ def _publish(ctx, partner, day, zone, version, windows, starts, now):
     if version != current:
         raise conflict("calendar_version_conflict", "档期已更新，请刷新后再保存")
     ranges, starts = _dated_plan(day, windows, starts, zone)
+    if locations is None:
+        locations = load_selected_locations(db, partner, {location_id for _, _, ids in ranges for location_id in (ids or [])})
+    validate_location_windows(ranges, locations)
+    suspend_schedule_conflicts(ctx, partner, first, last, ranges, now, resources, starts=set(starts))
     busy = busy_windows(db, partner.user_id, first, last, now)
     protected = protected_youth_starts(db, partner.user_id, first, last, now)
-    merged = _merged(ranges)
+    merged = _merged([(a, b) for a, b, _ in ranges])
     if not protected <= set(starts) or any(
         end > now and not any(a <= max(start, first) and min(end, last) <= b for a, b in merged)
         for start, end in busy
     ):
         raise conflict("appointment_slot_in_use", "修改会影响已预约的时段")
 
-    # 旧版窗口可能跨越新日历的午夜，仅替换目标日期相交的部分。
-    replacement = list(ranges)
-    for old in _opening_rows(db, partner.id, first, last):
-        start, end = utc(old.starts_at), utc(old.ends_at)
-        old.is_del = True
-        stamp(old, ctx.actor_id)
-        if start < first:
-            replacement.append((start, first))
-        if end > last:
-            replacement.append((last, end))
-    for start, end in replacement:
-        db.add(
-            new_row(
-                YouthPartnerAvailability,
-                ctx.actor_id,
-                partner_id=partner.id,
-                starts_at=start,
-                ends_at=end,
-            )
-        )
+    protect_booked_locations(db, partner.user_id, first, last, now, ranges, "appointment_slot_in_use")
+    replace_availability_windows(ctx, partner.id, _opening_rows(db, partner.id, first, last), first, last, ranges)
     if published is None:
         published = new_row(
             YouthPartnerCalendarDay, ctx.actor_id, partner_id=partner.id, schedule_date=day
@@ -263,7 +258,9 @@ def publish_date(ctx, day, body):
         partner = _partner(ctx, write=True)
         zone = _publication_zone(partner, body.time_zone)
         windows, starts = _local_plan(body)
-        return _publish(ctx, partner, day, zone, body.version, windows, starts, now_utc())
+        now = now_utc()
+        resources = lock_location_change_resources(ctx.db, None, now, partner_id=partner.id)
+        return _publish(ctx, partner, day, zone, body.version, windows, starts, now, resources)
 
 
 def apply_templates(ctx, body):
@@ -287,6 +284,11 @@ def apply_templates(ctx, body):
             if template is None or template.is_del:
                 raise BenefitError(422, "calendar_template_missing", "所选日期的模板尚未配置")
             plans.append((day, item.version if body.mode == "replace" else 0, template))
+        resources = lock_location_change_resources(ctx.db, None, now, partner_id=partner.id)
+        locations = load_selected_locations(ctx.db, partner, {
+            location_id for _, _, template in plans for window in template.windows
+            for location_id in (window.get("service_location_ids") or [])
+        })
         result = [
             _publish(
                 ctx,
@@ -297,6 +299,8 @@ def apply_templates(ctx, body):
                 template.windows,
                 template.booking_start_minutes,
                 now,
+                resources,
+                locations,
             )
             for day, version, template in plans
         ]
@@ -327,6 +331,8 @@ def booking_calendar(ctx, balance_id, partner_id, location_id):
             "time_zone": zone.key,
             "today": today,
             "location_id": location.id,
+            "grant_location_id": location.id,
+            "service_location_id": location.location_id,
             "service_duration_minutes": version.offline_duration_minutes,
             "days": [
                 {
@@ -362,17 +368,22 @@ def booking_options(ctx, balance_id, partner_id):
                 "starts_at": start.astimezone(zone),
                 "ends_at": slot["ends_at"].astimezone(zone),
                 "available_location_ids": [],
+                "available_grant_location_ids": [],
             })
             option["available_location_ids"].extend(location_ids)
+            option["available_grant_location_ids"].extend(location_ids)
         for _, slot in sorted(options.items()):
             slot["available_location_ids"].sort(key=location_order.__getitem__)
+            slot["available_grant_location_ids"].sort(key=location_order.__getitem__)
             days[slot["starts_at"].date()].append(slot)
-        keys = BenefitKeys() if locations else None
+        selectable_ids = {location_id for slot in options.values() for location_id in slot["available_grant_location_ids"]}
+        selectable = [location for location in locations if location.id in selectable_ids]
+        keys = BenefitKeys() if selectable else None
         return {
             "time_zone": zone.key,
             "today": today,
             "service_duration_minutes": version.offline_duration_minutes,
-            "locations": [location_view(location, keys) for location in locations],
+            "locations": [location_view(location, keys) for location in selectable],
             "days": [
                 {"date": day, "available_count": len(slots), "slots": slots}
                 for day, slots in days.items()

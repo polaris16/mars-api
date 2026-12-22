@@ -2,12 +2,15 @@
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
     Index,
+    text,
 )
+from sqlalchemy.orm import relationship
 
 from app.models.base import AuditFields, Base
 
@@ -29,3 +32,8 @@ class YouthPartnerAvailability(AuditFields, Base):
     )
     starts_at = Column(DateTime(timezone=True), nullable=False, comment="开放开始时间")
     ends_at = Column(DateTime(timezone=True), nullable=False, comment="开放结束时间")
+    locations_explicit = Column(
+        Boolean, nullable=False, server_default=text("false"),
+        comment="是否显式选择地点；历史排班未选择时仍按服务区域匹配",
+    )
+    location_links = relationship("YouthPartnerAvailabilityLocation", back_populates="availability")

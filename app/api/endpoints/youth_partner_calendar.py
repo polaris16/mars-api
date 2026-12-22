@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from app.api.endpoints.benefits import BenefitRoute, Context, require_benefits
 from app.schemas.benefits import Id
@@ -70,9 +70,15 @@ def get_youth_partner_booking_calendar(
     ctx: Context,
     balance_id: Id,
     id: Id,
-    location_id: Annotated[int, Query(gt=0, le=2**63 - 1)],
+    grant_location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+    location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1, deprecated=True)] = None,
 ):
-    return calendar.booking_calendar(ctx, balance_id, id, location_id)
+    if grant_location_id is not None and location_id is not None and grant_location_id != location_id:
+        raise HTTPException(422, "grant_location_id conflicts with deprecated location_id")
+    selected_id = grant_location_id if grant_location_id is not None else location_id
+    if selected_id is None:
+        raise HTTPException(422, "grant_location_id is required")
+    return calendar.booking_calendar(ctx, balance_id, id, selected_id)
 
 
 @router.get(

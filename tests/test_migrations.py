@@ -471,3 +471,103 @@ def test_media_purpose_comment_matches_model_at_migration_head():
     )
     assert comments, "迁移应更新媒体用途的字段注释"
     assert comments[-1].replace("''", "'") == Base.metadata.tables["t_media_asset"].c.purpose.comment
+
+
+def test_service_location_master_migration_preserves_legacy_association_ids():
+    output = StringIO()
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"), output_buffer=output)
+    command.upgrade(config, "20261213_01:20261220_01", sql=True)
+    upgrade_sql = output.getvalue()
+    table = Base.metadata.tables["t_service_location"]
+
+    assert "CREATE TABLE t_service_location" in upgrade_sql
+    assert "id BIGSERIAL NOT NULL" in upgrade_sql
+    assert "PRIMARY KEY (id)" in upgrade_sql
+    assert "service_type VARCHAR(30) NOT NULL" in upgrade_sql
+    assert "'benefit'" in upgrade_sql
+    assert "'enterprise'" in upgrade_sql
+    assert "weekly_opening_hours JSONB DEFAULT '{}'::jsonb NOT NULL" in upgrade_sql
+    assert "holiday_opening_overrides JSONB DEFAULT '{}'::jsonb NOT NULL" in upgrade_sql
+    assert "temporary_closures JSONB DEFAULT '{}'::jsonb NOT NULL" in upgrade_sql
+    assert "old_location.id, 'enterprise', purchase.enterprise_id, 'benefit'" in upgrade_sql
+    assert "SET location_id = id WHERE location_id IS NULL" in upgrade_sql
+    assert "fk_benefit_grant_location_master" in upgrade_sql
+    assert "ALTER TABLE t_benefit_grant_service_location ALTER COLUMN location_id SET NOT NULL" in upgrade_sql
+    assert "COMMENT ON TABLE t_service_location IS" in upgrade_sql
+    for column in table.columns:
+        if column.name in {
+            "owner_enabled", "platform_enabled", "supervision_reason",
+            "supervision_updated_at", "supervision_updated_by",
+        }:
+            continue
+        assert column.comment and f"COMMENT ON COLUMN t_service_location.{column.name} IS" in upgrade_sql
+
+    output.seek(0)
+    output.truncate(0)
+    command.downgrade(config, "20261220_01:20261213_01", sql=True)
+    downgrade_sql = output.getvalue()
+    assert downgrade_sql.index("DROP CONSTRAINT fk_benefit_grant_location_master") < downgrade_sql.index(
+        "DROP COLUMN location_id"
+    )
+    assert "DROP TABLE t_service_location" in downgrade_sql
+
+
+def test_service_location_change_migration_adds_owner_switch_and_notification_inbox():
+    output = StringIO()
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"), output_buffer=output)
+    command.upgrade(config, "20261220_01:20261220_02", sql=True)
+    upgrade_sql = output.getvalue()
+    assert "ALTER TABLE t_service_location ADD COLUMN owner_enabled BOOLEAN DEFAULT true NOT NULL" in upgrade_sql
+    assert "CREATE TABLE t_user_notification" in upgrade_sql
+    assert "COMMENT ON COLUMN t_service_location.owner_enabled IS" in upgrade_sql
+    assert "uq_user_notification_event" in upgrade_sql
+    assert "idx_user_notification_inbox" in upgrade_sql
+
+    output.seek(0)
+    output.truncate(0)
+    command.downgrade(config, "20261220_02:20261220_01", sql=True)
+    downgrade_sql = output.getvalue()
+    assert "DROP TABLE t_user_notification" in downgrade_sql
+    assert "ALTER TABLE t_service_location DROP COLUMN owner_enabled" in downgrade_sql
+
+
+def test_location_supervision_migration_matches_model():
+    output = StringIO()
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"), output_buffer=output)
+    command.upgrade(config, "20261222_01:20261222_02", sql=True)
+    sql = output.getvalue()
+    assert "ADD COLUMN platform_enabled BOOLEAN DEFAULT true NOT NULL" in sql
+    assert "ck_service_location_platform_open" in sql
+    for name in ("platform_enabled", "supervision_reason", "supervision_updated_at", "supervision_updated_by"):
+        column = Base.metadata.tables["t_service_location"].c[name]
+        assert column.comment and f"COMMENT ON COLUMN t_service_location.{name} IS" in sql
+    assert "REFERENCES t_user (id) ON DELETE RESTRICT" in sql
+
+
+def test_notification_audit_comments_migration():
+    output = StringIO()
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"), output_buffer=output)
+    command.upgrade(config, "20261220_02:20261221_01", sql=True)
+    for name in ("created_by", "created_at", "updated_by", "updated_at", "is_del"):
+        assert f"COMMENT ON COLUMN t_user_notification.{name} IS" in output.getvalue()
+    output.seek(0)
+    output.truncate(0)
+    command.downgrade(config, "20261221_01:20261220_02", sql=True)
+    assert "COMMENT ON COLUMN t_user_notification.created_by IS NULL" in output.getvalue()
+
+
+def test_partner_availability_location_migration_preserves_legacy_windows():
+    output = StringIO()
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"), output_buffer=output)
+    command.upgrade(config, "20261221_01:20261221_02", sql=True)
+    sql = output.getvalue()
+    assert "ADD COLUMN locations_explicit BOOLEAN DEFAULT false NOT NULL" in sql
+    assert "CREATE TABLE t_youth_partner_availability_location" in sql
+    assert "PRIMARY KEY (availability_id, service_location_id)" in sql
+    assert "REFERENCES t_service_location (id) ON DELETE RESTRICT" in sql
+    assert "REFERENCES t_youth_partner_availability (id) ON DELETE RESTRICT" in sql
+    output.seek(0)
+    output.truncate(0)
+    command.downgrade(config, "20261221_02:20261221_01", sql=True)
+    sql = output.getvalue()
+    assert sql.index("Explicit youth partner location selections must be preserved") < sql.index("DROP TABLE")

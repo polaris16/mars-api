@@ -68,6 +68,11 @@ class BenefitServiceOrder(AuditFields, Base):
             name="ck_benefit_order_lease",
         ),
         Index("idx_benefit_order_balance", "balance_id", "id"),
+        Index("idx_benefit_order_booking_request", "booking_request_id", "id"),
+        Index(
+            "uq_benefit_order_booking_request_active", "booking_request_id", unique=True,
+            postgresql_where=text("booking_request_id IS NOT NULL AND is_del = false AND status <> 'cancelled'"),
+        ),
         Index(
             "idx_benefit_order_recipient_schedule",
             "requested_by_user_id",
@@ -95,6 +100,10 @@ class BenefitServiceOrder(AuditFields, Base):
     )
 
     id = Column(BigInteger, primary_key=True, comment="服务单 ID，也是履约请求标识")
+    booking_request_id = Column(
+        BigInteger, ForeignKey("t_benefit_booking_request.id", ondelete="RESTRICT"),
+        comment="所属预约业务工单 ID；线上服务为空",
+    )
     balance_id = Column(
         BigInteger,
         ForeignKey("t_benefit_balance.id", ondelete="RESTRICT"),

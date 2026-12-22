@@ -47,7 +47,7 @@ def benefits(client, monkeypatch, tmp_path):
 
 
 # [新增] 同一隔离数据库可用于同时验证心愿与权益。
-def configure_benefit_database(engine, monkeypatch, media_root):
+def configure_benefit_settings(monkeypatch, media_root):
     # 隔离数据库会复用账号 ID，领取计数也应按用例隔离。
     monkeypatch.setattr(benefit_grants, "_claim_attempts", {})
     settings = get_settings()
@@ -61,10 +61,16 @@ def configure_benefit_database(engine, monkeypatch, media_root):
     monkeypatch.setattr(settings, "product_experience_storage_target", "")
     monkeypatch.setattr(settings, "product_experience_demo_prefix", "")
     monkeypatch.setattr(settings, "object_storage_mock_directory", str(media_root))
+
+
+def configure_benefit_database(engine, monkeypatch, media_root):
+    configure_benefit_settings(monkeypatch, media_root)
     tables = [
         table
         for table in Base.metadata.sorted_tables
-        if table.name.startswith(("t_benefit_", "t_enterprise", "t_youth_partner_"))
+        if table.name.startswith((
+            "t_benefit_", "t_enterprise", "t_youth_partner_", "t_service_", "t_user_notification"
+        ))
     ]
     with engine.begin() as conn:
         raw = conn.connection.driver_connection

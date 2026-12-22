@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     benefit_enabled: bool = False
     benefit_crypto_keys: SecretStr = SecretStr("")
     benefit_bootstrap_admin_user_ids: set[int] = Field(default_factory=set)
+    benefit_enterprise_service_location_limit: int = Field(default=50, ge=1)
+    benefit_youth_partner_cross_location_travel_minutes: int = Field(default=30, ge=0, le=1440)
+    notification_push_provider: Literal["disabled", "mock", "webhook"] = "disabled"
+    notification_push_webhook_url: str = ""
+    notification_push_webhook_token: SecretStr = SecretStr("")
+    notification_push_timeout_seconds: int = Field(default=10, ge=1, le=30)
+    notification_push_max_attempts: int = Field(default=5, ge=1, le=20)
 
     # 开发默认使用本地 Mock 存储；部署时明确切换为 s3。
     object_storage_mode: Literal["mock", "s3"] = "mock"

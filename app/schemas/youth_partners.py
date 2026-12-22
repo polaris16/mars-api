@@ -1,11 +1,18 @@
 """[新增] 青年伙伴注册、排班、预约及核销契约。"""
 
-from datetime import datetime
+from datetime import date, datetime, time
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
-    AliasChoices, AwareDatetime, BaseModel, Field, StringConstraints, field_validator, model_validator,
+    AfterValidator,
+    AliasChoices,
+    AwareDatetime,
+    BaseModel,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
 )
 
 from app.schemas.benefits import BenefitInput, Id, Name, OrderIndex, ShortReason
@@ -83,12 +90,42 @@ class Window(BenefitInput):
         return self
 
 
+LocationIds = Annotated[list[Id], Field(min_length=1, max_length=100)]
+
+
+class AvailabilityWindow(Window):
+    service_location_ids: LocationIds
+
+    @model_validator(mode="after")
+    def unique_locations(self):
+        if len(set(self.service_location_ids)) != len(self.service_location_ids):
+            raise ValueError("服务地点 ID 不可重复")
+        self.service_location_ids.sort()
+        return self
+
+
+class AvailabilityWindowView(Window):
+    service_location_ids: list[int] | None = None
+
+
 class SlotUpdate(BenefitInput):
-    windows: Annotated[list[Window], Field(max_length=48)]
+    windows: Annotated[list[AvailabilityWindow], Field(max_length=48)]
+
+    @model_validator(mode="after")
+    def check_windows(self):
+        self.windows.sort(key=lambda window: window.starts_at)
+        if any(a.ends_at > b.starts_at for a, b in zip(self.windows, self.windows[1:])):
+            raise ValueError("开放区间不可重叠")
+        return self
 
 
 class ServiceLocationInput(BenefitInput):
     id: Id | None = Field(default=None, validation_alias=AliasChoices("id", "location_id"))
+    grant_location_id: Id | None = Field(default=None, exclude=True)
+    service_location_id: Id | None = Field(default=None, exclude=True)
+    is_open: bool | None = Field(
+        default=None, exclude=True, description="兼容回传地点开放状态，实际启闭由主地点管理接口维护"
+    )
     name: Name
     area_code: Label
     time_zone: Annotated[str, StringConstraints(min_length=1, max_length=64)]
@@ -104,8 +141,105 @@ class ServiceLocationInput(BenefitInput):
         return self
 
 
+class LocalTimeWindow(BenefitInput):
+    start: time
+    end: time | Literal["24:00"] = Field(description="地点当地结束时间；24:00 表示次日零点")
+
+    @field_validator("end", mode="before")
+    @classmethod
+    def normalize_midnight(cls, value):
+        # 24:00 仅作为结束边界，代表地点当地次日零点。
+        return "24:00" if value == "24:00:00" else value
+
+    @model_validator(mode="after")
+    def check_order(self):
+        if self.start.tzinfo is not None or (isinstance(self.end, time) and self.end.tzinfo is not None):
+            raise ValueError("营业时间使用地点当地时间，不能附带时区偏移")
+        if self.end != "24:00" and self.start >= self.end:
+            raise ValueError("开放时段开始时间必须早于结束时间")
+        return self
+
+
+def _validate_local_windows(value: list[LocalTimeWindow]) -> list[LocalTimeWindow]:
+    ordered = sorted(value, key=lambda window: window.start)
+    if any(left.end == "24:00" or left.end > right.start for left, right in zip(ordered, ordered[1:])):
+        raise ValueError("同一天的开放时段不能重叠")
+    return value
+
+
+class TemporaryClosure(BenefitInput):
+    closed_all_day: bool = False
+    intervals: Annotated[list[LocalTimeWindow], Field(max_length=24)] = Field(default_factory=list)
+    reason: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+    @model_validator(mode="after")
+    def check_closure(self):
+        _validate_local_windows(self.intervals)
+        if self.closed_all_day and self.intervals:
+            raise ValueError("全天闭店时不能同时提供部分闭店时段")
+        return self
+
+
+def _validate_weekly_opening_hours(value):
+    if set(value) != {"1", "2", "3", "4", "5", "6", "7"}:
+        raise ValueError("每周开放时段必须完整设置 1 到 7 的 ISO 星期数字，闭店日填写空数组")
+    for windows in value.values():
+        _validate_local_windows(windows)
+    return value
+
+
+def _validate_holiday_hours(value):
+    for day, windows in value.items():
+        if date.fromisoformat(day).isoformat() != day:
+            raise ValueError("节假日时段的键必须是 YYYY-MM-DD 日期")
+        _validate_local_windows(windows)
+    return value
+
+
+def _validate_temporary_closures(value):
+    for day in value:
+        if date.fromisoformat(day).isoformat() != day:
+            raise ValueError("临时闭店的键必须是 YYYY-MM-DD 日期")
+    return value
+
+
+DailyOpeningWindows = Annotated[list[LocalTimeWindow], Field(max_length=24)]
+WeeklyOpeningHours = Annotated[
+    dict[str, DailyOpeningWindows],
+    Field(min_length=7, max_length=7, description="周一至周日完整设置，闭店日为空数组"),
+    AfterValidator(_validate_weekly_opening_hours),
+]
+HolidayOpeningOverrides = Annotated[
+    dict[str, DailyOpeningWindows], AfterValidator(_validate_holiday_hours)
+]
+TemporaryClosures = Annotated[dict[str, TemporaryClosure], AfterValidator(_validate_temporary_closures)]
+
+
+class ServiceLocationCreateOrBindingInput(ServiceLocationInput):
+    address_change_kind: Literal["correction", "relocation"] | None = Field(
+        default=None, exclude=True, description="已有地点地址变更类型，省略时实际地址变化按迁址处理"
+    )
+    weekly_opening_hours: WeeklyOpeningHours | None = Field(
+        default=None, description="新建地点时必填；已有地点通过主地点管理接口维护营业规则"
+    )
+    holiday_opening_overrides: HolidayOpeningOverrides | None = None
+    temporary_closures: TemporaryClosures | None = None
+
+    @model_validator(mode="after")
+    def check_new_location_hours(self):
+        if self.id is None and self.address_change_kind is not None:
+            raise ValueError("新建地点无需指定地址变更类型")
+        if self.id is None and self.weekly_opening_hours is None:
+            raise ValueError("新建地点必须提供完整的每周营业时间")
+        if self.id is not None and any(value is not None for value in (
+            self.weekly_opening_hours, self.holiday_opening_overrides, self.temporary_closures,
+        )):
+            raise ValueError("已有地点的营业规则请通过主地点管理接口修改")
+        return self
+
+
 class ServiceLocationsInput(BenefitInput):
-    items: Annotated[list[ServiceLocationInput], Field(max_length=50)]
+    items: Annotated[list[ServiceLocationCreateOrBindingInput], Field(max_length=50)]
 
     @model_validator(mode="after")
     def check_ids(self):
@@ -115,10 +249,135 @@ class ServiceLocationsInput(BenefitInput):
         return self
 
 
+class ServiceLocationFields(BenefitInput):
+    name: Name
+    area_code: Label
+    time_zone: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    address: Note
+    arrival_notes: Note | None = None
+    sort_order: OrderIndex = 0
+    weekly_opening_hours: WeeklyOpeningHours
+    holiday_opening_overrides: HolidayOpeningOverrides = Field(default_factory=dict)
+    temporary_closures: TemporaryClosures = Field(default_factory=dict)
+
+    @field_validator("time_zone")
+    @classmethod
+    def check_zone(cls, value: str) -> str:
+        zone_for(value)
+        return value
+
+class EnterpriseServiceLocationCreate(ServiceLocationFields):
+    service_type: Literal["benefit"] = "benefit"
+
+
+class EnterpriseServiceLocationPatch(BenefitInput):
+    name: Name | None = None
+    area_code: Label | None = None
+    time_zone: Annotated[str, StringConstraints(min_length=1, max_length=64)] | None = None
+    address: Note | None = None
+    address_change_kind: Literal["correction", "relocation"] | None = Field(
+        default=None, description="correction 为同一地点的文字修正，relocation 为实际迁址；省略时实际地址变化按迁址处理"
+    )
+    arrival_notes: Note | None = None
+    is_open: bool | None = None
+    sort_order: OrderIndex | None = None
+    weekly_opening_hours: WeeklyOpeningHours | None = None
+    holiday_opening_overrides: HolidayOpeningOverrides | None = None
+    temporary_closures: TemporaryClosures | None = None
+
+    @field_validator("time_zone")
+    @classmethod
+    def check_zone(cls, value):
+        if value is not None:
+            zone_for(value)
+        return value
+
+    @model_validator(mode="after")
+    def require_changes(self):
+        if not self.model_fields_set:
+            raise ValueError("至少提供一个要修改的地点字段")
+        if any(getattr(self, field) is None for field in self.model_fields_set - {"arrival_notes"}):
+            raise ValueError("除到场说明外，地点字段不能显式设置为 null")
+        if self.address_change_kind is not None and "address" not in self.model_fields_set:
+            raise ValueError("指定地址变更类型时必须提供地址")
+        return self
+
+
+class ServiceLocationBinding(BenefitInput):
+    service_location_id: Id = Field(validation_alias=AliasChoices("service_location_id", "location_id"))
+    sort_order: OrderIndex = 0
+    travel_before_minutes: Annotated[int, Field(ge=0, le=1440)] = 0
+    travel_after_minutes: Annotated[int, Field(ge=0, le=1440)] = 0
+
+
+class ServiceLocationBindingsInput(BenefitInput):
+    items: Annotated[list[ServiceLocationBinding], Field(max_length=100)]
+
+    @model_validator(mode="after")
+    def check_ids(self):
+        ids = [item.service_location_id for item in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("地点 ID 不可重复")
+        return self
+
+
+class EnterpriseServiceLocationView(BaseModel):
+    location_id: int
+    source_type: Literal["operator", "enterprise"]
+    enterprise_id: int | None
+    service_type: str
+    name: str
+    area_code: str
+    time_zone: str
+    address: str
+    arrival_notes: str | None
+    is_open: bool
+    owner_enabled: bool
+    platform_enabled: bool
+    supervision_reason: str | None = None
+    supervision_updated_at: datetime | None = None
+    weekly_opening_hours: dict
+    holiday_opening_overrides: dict
+    temporary_closures: dict
+    sort_order: int
+
+
+class ServiceLocationSupervisionInput(BenefitInput):
+    platform_enabled: bool
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class ServiceLocationSupervisionView(EnterpriseServiceLocationView):
+    enterprise_name: str
+    supervision_updated_by: int | None = None
+
+
+class PartnerServiceLocationView(EnterpriseServiceLocationView):
+    location_id: int = Field(serialization_alias="service_location_id")
+
+
+class ServiceLocationBindingView(BaseModel):
+    grant_location_id: int
+    service_location_id: int
+    is_open: bool
+    name: str
+    area_code: str
+    time_zone: str
+    address: str
+    arrival_notes: str | None
+    travel_before_minutes: int
+    travel_after_minutes: int
+    sort_order: int
+
+
 class BookingInput(BenefitInput):
     partner_id: Id
-    location_id: Id
+    grant_location_id: Id = Field(
+        validation_alias=AliasChoices("grant_location_id", "location_id")
+    )
     starts_at: AwareDatetime
+    reschedule_of_order_id: Id | None = Field(default=None, description="失效的原预约服务单 ID，用于关联运营协调工单")
+    booking_request_id: Id | None = Field(default=None, description="重新预约时指定已有预约业务工单 ID")
     booking: Annotated[str, StringConstraints(max_length=200, pattern=r"^[^\x00]*$")] | None = Field(
         default=None, description="预约留言与心愿委托，最多 200 字，仅预约人和获派伙伴可见"
     )
@@ -260,14 +519,20 @@ class IdentityDocumentsView(BaseModel):
 
 class ScheduleView(BaseModel):
     time_zone: str
-    available_windows: list[Window]
+    available_windows: list[AvailabilityWindowView]
     occupied_windows: list[Window]
 
 
 class SlotsView(BaseModel):
     time_zone: str
+    location_id: int
+    grant_location_id: int
+    service_location_id: int
     slots: list[Window]
 
 
 class ServiceLocationView(ServiceLocationInput):
     id: int = Field(serialization_alias="location_id")
+    grant_location_id: int
+    service_location_id: int
+    is_open: bool = Field(description="主地点当前是否开放")

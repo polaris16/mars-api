@@ -4,28 +4,30 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from types import SimpleNamespace
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import joinedload
 
+from app.core.config import get_settings
 from app.models import (
     BenefitBalance,
-    BenefitBatchContact,
     BenefitGrant,
     BenefitGrantServiceLocation,
-    BenefitIssueRequest,
     BenefitPackageItem,
-    BenefitPurchaseBatch,
     BenefitServiceOrder,
     BenefitServiceVersion,
     BenefitStaff,
     MediaAsset,
     User,
     YouthPartnerAvailability,
+    YouthPartnerAvailabilityLocation,
     YouthPartnerBooking,
     YouthPartnerCalendarDay,
     YouthPartnerProfile,
     YouthPartnerRating,
     YouthPartnerService,
+    ServiceLocation,
 )
 from app.schemas.youth_partners import zone_for
 from app.services.benefit_common import (
@@ -42,6 +44,7 @@ from app.services.benefit_common import (
     stamp,
     utc,
 )
+from app.services.service_location_lifecycle import lock_enterprise_service_locations, reconcile_enterprise_service_locations
 from app.services.benefit_orders import BenefitOrderService
 from app.services.youth_partner_profiles import partner_for_user, render_public_profile
 
@@ -87,32 +90,101 @@ def balance_for(ctx, balance_id, *, lock=False, require_available=True):
     return balance, grant, version
 
 
-def location_for(ctx, grant_id, location_id, *, lock=False):
-    stmt = select(BenefitGrantServiceLocation).where(
-        BenefitGrantServiceLocation.id == location_id,
-        BenefitGrantServiceLocation.grant_id == grant_id,
-        BenefitGrantServiceLocation.is_del.is_(False),
+def _location_choice(binding, master):
+    return SimpleNamespace(
+        id=binding.id,
+        grant_id=binding.grant_id,
+        location_id=master.id,
+        name=master.name,
+        area_code=master.area_code,
+        time_zone=master.time_zone,
+        address_ciphertext=master.address_ciphertext,
+        crypto_key_version=master.crypto_key_version,
+        is_open=master.is_open,
+        source_type=master.source_type,
+        enterprise_id=master.enterprise_id,
+        weekly_opening_hours=master.weekly_opening_hours or {},
+        holiday_opening_overrides=master.holiday_opening_overrides or {},
+        temporary_closures=master.temporary_closures or {},
+        travel_before_minutes=binding.travel_before_minutes,
+        travel_after_minutes=binding.travel_after_minutes,
+        sort_order=binding.sort_order,
     )
-    row = ctx.db.scalar(stmt.with_for_update() if lock else stmt)
-    if row is None:
-        raise missing()
-    return row
 
 
-def service_locations(db, grant_id):
-    model = BenefitGrantServiceLocation
-    return list(
-        db.scalars(
-            select(model)
-            .where(model.grant_id == grant_id, model.is_del.is_(False))
-            .order_by(model.sort_order, model.id)
+def location_for(ctx, grant_id, grant_location_id, *, lock=False):
+    stmt = (
+        select(BenefitGrantServiceLocation, ServiceLocation)
+        .join(ServiceLocation, ServiceLocation.id == BenefitGrantServiceLocation.location_id)
+        .where(
+            BenefitGrantServiceLocation.id == grant_location_id,
+            BenefitGrantServiceLocation.grant_id == grant_id,
+            BenefitGrantServiceLocation.is_del.is_(False),
+            ServiceLocation.service_type == "benefit",
+            ServiceLocation.is_del.is_(False),
         )
     )
+    found = ctx.db.execute(stmt).one_or_none()
+    if found is None:
+        raise missing()
+    binding, master = found
+    if lock:
+        master = ctx.db.scalar(
+            select(ServiceLocation)
+            .where(ServiceLocation.id == master.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        binding = ctx.db.scalar(
+            select(BenefitGrantServiceLocation)
+            .where(
+                BenefitGrantServiceLocation.id == grant_location_id,
+                BenefitGrantServiceLocation.grant_id == grant_id,
+                BenefitGrantServiceLocation.is_del.is_(False),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if master is None or binding is None:
+            raise missing()
+        if master.is_del or master.service_type != "benefit":
+            raise missing()
+    if not master.is_open:
+        raise conflict("benefit_location_unavailable", "服务地点当前未开放")
+    return _location_choice(binding, master)
+
+
+def service_locations(db, grant_id, *, include_closed=False):
+    statement = (
+        select(BenefitGrantServiceLocation, ServiceLocation)
+        .join(ServiceLocation, ServiceLocation.id == BenefitGrantServiceLocation.location_id)
+        .where(
+            BenefitGrantServiceLocation.grant_id == grant_id,
+            BenefitGrantServiceLocation.is_del.is_(False),
+            ServiceLocation.service_type == "benefit",
+            ServiceLocation.is_del.is_(False),
+        )
+        .order_by(BenefitGrantServiceLocation.sort_order, BenefitGrantServiceLocation.id)
+    )
+    # 企业管理清单需保留关闭地点的绑定，预约查询默认仅取开放地点。
+    if not include_closed:
+        statement = statement.where(ServiceLocation.is_open.is_(True))
+    found = db.execute(statement)
+    return [_location_choice(binding, master) for binding, master in found]
 
 
 def location_view(row, keys):
     return {
-        **display(row, LOCATION_FIELDS),
+        "id": row.id,
+        "name": row.name,
+        "area_code": row.area_code,
+        "time_zone": row.time_zone,
+        "travel_before_minutes": row.travel_before_minutes,
+        "travel_after_minutes": row.travel_after_minutes,
+        "sort_order": row.sort_order,
+        "grant_location_id": row.id,
+        "service_location_id": row.location_id,
+        "is_open": row.is_open,
         **json.loads(keys.open(row.crypto_key_version, "benefit-location", row.address_ciphertext)),
     }
 
@@ -125,48 +197,210 @@ def locations_for_balance(ctx, balance_id):
 
 
 def manage_locations(ctx, enterprise_id, grant_id, body=None):
+    from app.services.enterprise_service_locations import (
+        enforce_enterprise_location_limit, ensure_unique_location, grant_location_scope, lock_grant_location_change,
+        is_location_relocation,
+    )
+    from app.services.service_location_changes import suspend_invalid_future_bookings
+
     with ctx.db.begin():
-        _, member = ctx.enterprise(enterprise_id, "admin", "issuer", "support")
-        grant = active_row(ctx.db, BenefitGrant, grant_id, lock=body is not None)
-        issue = active_row(ctx.db, BenefitIssueRequest, grant.issue_request_id)
-        batch = active_row(ctx.db, BenefitPurchaseBatch, issue.purchase_batch_id)
-        if batch.enterprise_id != enterprise_id:
-            raise missing()
-        contact = ctx.db.get(BenefitBatchContact, (batch.id, member.id))
-        if (
-            member.role != "admin"
-            and issue.issued_by_user_id != ctx.actor_id
-            and (contact is None or contact.is_del)
-        ):
-            raise forbidden()
-        keys = BenefitKeys()
-        rows = service_locations(ctx.db, grant.id)
         if body is None:
+            _, grant = grant_location_scope(ctx, enterprise_id, grant_id)
+            keys = BenefitKeys()
+            rows = service_locations(ctx.db, grant.id, include_closed=True)
             return [location_view(row, keys) for row in rows]
-        if grant.status not in ("issued", "claimed"):
-            raise conflict("benefit_location_unavailable", "当前发放记录不可维护服务地点")
-        unchanged = {row.id: row for row in rows}
+        member, grant, existing, changed_at, resources = lock_grant_location_change(
+            ctx, enterprise_id, grant_id
+        )
+        keys = BenefitKeys()
+        unchanged = {row.id: row for row in existing}
+        new_count = sum(item.id is None for item in body.items)
+        if new_count and member.role not in ("admin", "issuer"):
+            raise forbidden()
+        enforce_enterprise_location_limit(ctx, enterprise_id, new_count)
+        # 与新版绑定入口一致：先锁所有主地点，再锁关联，防止预约与解绑交叉加锁。
+        lock_enterprise_service_locations(
+            ctx.db, enterprise_id, {row.location_id for row in unchanged.values()}
+        )
+        unchanged = {row.id: row for row in ctx.db.scalars(select(BenefitGrantServiceLocation).where(
+            BenefitGrantServiceLocation.grant_id == grant_id,
+            BenefitGrantServiceLocation.is_del.is_(False),
+        ).order_by(BenefitGrantServiceLocation.id).with_for_update().execution_options(populate_existing=True))}
+        requested_existing = {item.id: item for item in body.items if item.id is not None}
+        requested_existing_ids = set(requested_existing)
+        removed_ids = set(unchanged) - requested_existing_ids
+        changed_buffer_ids = set()
         for item in body.items:
+            if item.id is None or item.id not in unchanged:
+                continue
+            binding = unchanged[item.id]
+            if (
+                binding.travel_before_minutes != item.travel_before_minutes
+                or binding.travel_after_minutes != item.travel_after_minutes
+            ):
+                changed_buffer_ids.add(item.id)
+        if removed_ids or changed_buffer_ids:
+            for binding_id in sorted(removed_ids | changed_buffer_ids):
+                binding = unchanged.get(binding_id)
+                if binding is None:
+                    continue
+                location = ctx.db.get(ServiceLocation, binding.location_id)
+                if location is None:
+                    continue
+                removed = binding_id in removed_ids
+                if not removed:
+                    item = requested_existing[binding_id]
+                    private = json.loads(keys.open(location.crypto_key_version, "benefit-location", location.address_ciphertext))
+                    # 实际迁址由主地点变更统一处理，优先保留迁址原因。
+                    if is_location_relocation(private["address"], item.address, item.address_change_kind):
+                        continue
+                suspend_invalid_future_bookings(
+                    ctx,
+                    location,
+                    "grant_location_removed" if removed else "grant_location_changed",
+                    "该权益已取消此服务地点，原预约需要重新选择地点和时间" if removed
+                    else "权益地点的通勤缓冲已调整，原预约需要重新选择时间",
+                    changed_at,
+                    resources,
+                    grant_location_ids=[binding_id],
+                    force=True,
+                )
+            active_order = ctx.db.scalar(
+                select(YouthPartnerBooking.service_order_id)
+                .join(
+                    BenefitServiceOrder,
+                    BenefitServiceOrder.id == YouthPartnerBooking.service_order_id,
+                )
+                .where(
+                    YouthPartnerBooking.location_id.in_(removed_ids),
+                    YouthPartnerBooking.is_del.is_(False),
+                    BenefitServiceOrder.is_del.is_(False),
+                    BenefitServiceOrder.status.in_(("reserved", "in_progress")),
+                    or_(
+                        BenefitServiceOrder.status == "in_progress",
+                        BenefitServiceOrder.scheduled_start_at <= now_utc(),
+                    ),
+                )
+                .limit(1)
+            )
+            if active_order is not None:
+                raise conflict(
+                    "benefit_location_in_use",
+                    "该地点关联仍有待履约预约；请使用企业地点接口变更营业规则或等待预约结束",
+                )
+        changed_masters = []
+        for item in body.items:
+            master_changed = False
             if item.id is None:
-                row = new_row(BenefitGrantServiceLocation, ctx.actor_id, grant_id=grant_id)
+                ensure_unique_location(ctx, enterprise_id, "benefit", item.name, item.address, keys)
+                location = new_row(
+                    ServiceLocation,
+                    ctx.actor_id,
+                    source_type="enterprise",
+                    enterprise_id=enterprise_id,
+                    service_type="benefit",
+                    name=item.name,
+                    area_code=item.area_code,
+                    time_zone=item.time_zone,
+                    is_open=True,
+                    address_ciphertext=b"",
+                    crypto_key_version=keys.current,
+                    **item.model_dump(mode="json", exclude_none=True, include={
+                        "weekly_opening_hours", "holiday_opening_overrides", "temporary_closures",
+                    }),
+                )
+                private = {"address": item.address, "arrival_notes": item.arrival_notes}
+                location.address_ciphertext = keys.seal(
+                    keys.current, "benefit-location", json.dumps(private)
+                )
+                ctx.db.add(location)
+                ctx.db.flush()
+                row = new_row(
+                    BenefitGrantServiceLocation,
+                    ctx.actor_id,
+                    grant_id=grant_id,
+                    location_id=location.id,
+                    name=location.name,
+                    area_code=location.area_code,
+                    time_zone=location.time_zone,
+                    address_ciphertext=location.address_ciphertext,
+                    crypto_key_version=location.crypto_key_version,
+                    travel_before_minutes=item.travel_before_minutes,
+                    travel_after_minutes=item.travel_after_minutes,
+                    sort_order=item.sort_order,
+                )
                 ctx.db.add(row)
             else:
                 row = unchanged.pop(item.id, None)
                 if row is None:
                     raise missing()
-            for field in LOCATION_FIELDS.split()[1:]:
-                setattr(row, field, getattr(item, field))
-            private = {"address": item.address, "arrival_notes": item.arrival_notes}
-            row.crypto_key_version = keys.current
-            row.address_ciphertext = keys.seal(
-                keys.current, "benefit-location", json.dumps(private)
-            )
+                location = active_row(ctx.db, ServiceLocation, row.location_id, lock=True)
+                private = json.loads(
+                    keys.open(location.crypto_key_version, "benefit-location", location.address_ciphertext)
+                )
+                master_changed = (
+                    (item.name, item.area_code, item.time_zone, item.address, item.arrival_notes)
+                    != (location.name, location.area_code, location.time_zone,
+                        private["address"], private.get("arrival_notes"))
+                )
+                # 权益绑定只授予使用权。运营方地点和共享主地点必须通过所有者入口维护。
+                if master_changed:
+                    if (
+                        location.source_type != "enterprise"
+                        or location.enterprise_id != enterprise_id
+                        or member.role not in ("admin", "issuer")
+                    ):
+                        raise forbidden()
+                    shared = ctx.db.scalar(
+                        select(func.count()).select_from(BenefitGrantServiceLocation).where(
+                            BenefitGrantServiceLocation.location_id == location.id,
+                            BenefitGrantServiceLocation.is_del.is_(False),
+                        )
+                    )
+                    if shared > 1:
+                        raise conflict("service_location_shared", "共享地点请通过企业地点管理接口修改")
+                    if (item.name, item.address) != (location.name, private["address"]):
+                        ensure_unique_location(
+                            ctx, enterprise_id, location.service_type, item.name, item.address, keys,
+                            exclude_id=location.id,
+                        )
+            row.travel_before_minutes = item.travel_before_minutes
+            row.travel_after_minutes = item.travel_after_minutes
+            row.sort_order = item.sort_order
+            if master_changed:
+                relocated = is_location_relocation(private["address"], item.address, item.address_change_kind)
+                if relocated or location.time_zone != item.time_zone or location.area_code != item.area_code:
+                    changed_masters.append((location, relocated))
+                private = {"address": item.address, "arrival_notes": item.arrival_notes}
+                location.name = item.name
+                location.area_code = item.area_code
+                location.time_zone = item.time_zone
+                location.crypto_key_version = keys.current
+                location.address_ciphertext = keys.seal(keys.current, "benefit-location", json.dumps(private))
+                stamp(location, ctx.actor_id)
+            row.name = location.name
+            row.area_code = location.area_code
+            row.time_zone = location.time_zone
+            row.crypto_key_version = location.crypto_key_version
+            row.address_ciphertext = location.address_ciphertext
             stamp(row, ctx.actor_id)
         for row in unchanged.values():
             row.is_del = True
             stamp(row, ctx.actor_id)
         ctx.db.flush()
-        return [location_view(row, keys) for row in service_locations(ctx.db, grant.id)]
+        reconcile_enterprise_service_locations(ctx.db, enterprise_id, ctx.actor_id)
+        for location, relocated in changed_masters:
+            suspend_invalid_future_bookings(
+                ctx, location,
+                "location_relocated" if relocated else "location_schedule_changed",
+                "服务地点已迁址，原预约需要重新选择时间和地点" if relocated
+                else "服务地点开放时段或区域已调整，原预约不再可用",
+                changed_at, resources, force=relocated,
+            )
+        return [
+            location_view(row, keys)
+            for row in service_locations(ctx.db, grant.id, include_closed=True)
+        ]
 
 
 def _busy_query(first, last, now):
@@ -199,6 +433,52 @@ def busy_windows(db, user_id, first, last, now, *, exclude_id=None):
     if exclude_id is not None:
         query = query.where(order.id != exclude_id)
     return [(utc(a), utc(b)) for _, a, b in db.execute(query)]
+
+
+@dataclass(frozen=True)
+class ProviderBookingWindow:
+    blocking_start: datetime
+    blocking_end: datetime
+    service_start: datetime
+    service_end: datetime
+    service_location_id: int | None
+
+
+def cross_location_travel_gap() -> timedelta:
+    return timedelta(minutes=get_settings().benefit_youth_partner_cross_location_travel_minutes)
+
+
+def _provider_booking_query(first, last, now):
+    """保留原有效占用规则，批量取得青年伙伴预约的主地点与服务起止时间。"""
+    return _busy_query(first, last, now).add_columns(
+        BenefitServiceOrder.scheduled_start_at,
+        BenefitServiceOrder.scheduled_end_at,
+        BenefitGrantServiceLocation.location_id,
+    ).outerjoin(
+        BenefitGrantServiceLocation,
+        BenefitGrantServiceLocation.id == YouthPartnerBooking.location_id,
+    )
+
+
+def _provider_booking_window(start, end, service_start, service_end, location_id):
+    return ProviderBookingWindow(
+        utc(start), utc(end), utc(service_start), utc(service_end), location_id
+    )
+
+
+def _provider_conflict_windows(windows, location_id, before, after, travel_gap):
+    """将已有预约转换为候选地点实际服务区间不可重叠的时间范围。"""
+    conflicts = []
+    for window in windows:
+        # 既有占用含原预约前后缓冲，候选预约再满足自己的前后缓冲。
+        start = window.blocking_start - after
+        end = window.blocking_end + before
+        if window.service_location_id is not None and window.service_location_id != location_id:
+            # 跨地点间隔取固定通勤与两场原缓冲之和中的较大值，避免重复计入。
+            start = min(start, window.service_start - travel_gap)
+            end = max(end, window.service_end + travel_gap)
+        conflicts.append((start, end))
+    return _merged(conflicts)
 
 
 def _valid_youth_hold(now):
@@ -248,7 +528,7 @@ def protected_youth_starts(db, user_id, first, last, now):
 def _opening_query(first, last):
     model = YouthPartnerAvailability
     return (
-        select(model)
+        select(model).options(joinedload(model.location_links))
         .where(
             model.is_del.is_(False),
             model.starts_at < last,
@@ -261,7 +541,84 @@ def _opening_query(first, last):
 def _opening_rows(db, partner_id, first, last):
     return list(db.scalars(_opening_query(first, last).where(
         YouthPartnerAvailability.partner_id == partner_id
-    )))
+    )).unique())
+
+
+def window_location_ids(row):
+    if not row.locations_explicit:
+        return None
+    return sorted(link.service_location_id for link in row.location_links if not link.is_del)
+
+
+def availability_plan(row):
+    return utc(row.starts_at), utc(row.ends_at), window_location_ids(row)
+
+
+def selected_location_windows(windows, location_id):
+    return _merged([
+        (start, end) for start, end, ids in windows if ids is None or location_id in ids
+    ])
+
+
+def load_selected_locations(db, partner, ids):
+    """按统一地点主表校验伙伴所选地点，不依赖任意一份权益。"""
+    if not ids:
+        return {}
+    rows = db.scalars(select(ServiceLocation).where(
+        ServiceLocation.id.in_(ids), ServiceLocation.is_del.is_(False),
+        ServiceLocation.is_open.is_(True), ServiceLocation.service_type == "benefit",
+        ServiceLocation.area_code.in_(partner.service_area_codes),
+    ).order_by(ServiceLocation.id).with_for_update()).all()
+    result = {row.id: row for row in rows}
+    if set(result) != set(ids):
+        raise conflict("partner_location_unavailable", "所选地点已关闭、不存在或不在获批服务区域内")
+    return result
+
+
+def validate_location_windows(windows, locations):
+    for start, end, ids in windows:
+        if not ids:
+            raise BenefitError(422, "partner_location_required", "每个开放时段须选择至少一个服务地点")
+        for location_id in ids:
+            if not any(a <= start and end <= b for a, b in location_open_windows(locations[location_id], start, end)):
+                raise conflict("partner_location_hours_conflict", "所选时段不在地点的完整营业窗口内")
+
+
+def protect_booked_locations(db, user_id, first, last, now, windows, error_code):
+    order, booking = BenefitServiceOrder, YouthPartnerBooking
+    # 服务者锁保护有效预约，检查具体主地点及完整占用区间。
+    holds = db.execute(select(
+        BenefitGrantServiceLocation.location_id, booking.blocking_start_at, booking.blocking_end_at
+    ).select_from(booking).join(order, order.id == booking.service_order_id).join(
+        BenefitGrantServiceLocation, BenefitGrantServiceLocation.id == booking.location_id
+    ).where(
+        order.assignee_user_id == user_id, order.is_del.is_(False), booking.is_del.is_(False),
+        order.status.in_(("reserved", "in_progress")), _valid_youth_hold(now),
+        booking.blocking_start_at < last, booking.blocking_end_at > first,
+    ))
+    for location_id, start, end in holds:
+        if not any(a <= max(utc(start), first) and min(utc(end), last) <= b
+                   for a, b in selected_location_windows(windows, location_id)):
+            raise conflict(error_code, "不能移除已预约时段的服务地点")
+
+
+def replace_availability_windows(ctx, partner_id, existing, first, last, windows):
+    replacement = list(windows)
+    for old in existing:
+        start, end, ids = availability_plan(old)
+        old.is_del = True
+        stamp(old, ctx.actor_id)
+        if start < first:
+            replacement.append((start, first, ids))
+        if end > last:
+            replacement.append((last, end, ids))
+    for start, end, ids in replacement:
+        row = new_row(YouthPartnerAvailability, ctx.actor_id, partner_id=partner_id,
+                      starts_at=start, ends_at=end, locations_explicit=ids is not None)
+        row.location_links = [new_row(YouthPartnerAvailabilityLocation, ctx.actor_id,
+                                      service_location_id=location_id) for location_id in (ids or [])]
+        ctx.db.add(row)
+    ctx.db.flush()
 
 
 def _merged(ranges):
@@ -272,6 +629,88 @@ def _merged(ranges):
         else:
             merged.append((start, end))
     return merged
+
+
+def _subtract_ranges(open_ranges, closed_ranges):
+    result = list(open_ranges)
+    for close_start, close_end in closed_ranges:
+        remaining = []
+        for start, end in result:
+            if close_end <= start or close_start >= end:
+                remaining.append((start, end))
+                continue
+            if start < close_start:
+                remaining.append((start, close_start))
+            if close_end < end:
+                remaining.append((close_end, end))
+        result = remaining
+    return result
+
+
+def _intersect_ranges(left, right):
+    intersections = []
+    i = j = 0
+    left, right = _merged(left), _merged(right)
+    while i < len(left) and j < len(right):
+        start, end = max(left[i][0], right[j][0]), min(left[i][1], right[j][1])
+        if start < end:
+            intersections.append((start, end))
+        if left[i][1] <= right[j][1]:
+            i += 1
+        else:
+            j += 1
+    return intersections
+
+
+def _local_opening_boundary(day, value, zone):
+    # 全天开放和跨日营业的结束边界按地点当地日期推进。
+    if value in ("24:00", "24:00:00"):
+        return _day_bounds(day, zone)[1]
+    return utc(datetime.combine(day, time.fromisoformat(value), tzinfo=zone))
+
+
+def location_open_windows(location, first, last):
+    """Expand the master location's weekly/holiday rules and subtract temporary closures."""
+    if not location.is_open:
+        return []
+    zone = _zone(location.time_zone)
+    first_day = first.astimezone(zone).date() - timedelta(days=1)
+    last_day = last.astimezone(zone).date() + timedelta(days=1)
+    weekly = location.weekly_opening_hours or {}
+    holidays = location.holiday_opening_overrides or {}
+    temporary = location.temporary_closures or {}
+    ranges = []
+    day = first_day
+    while day <= last_day:
+        day_key = day.isoformat()
+        if day_key in holidays:
+            windows = holidays[day_key]
+        else:
+            # [删除-旧] 未设置每周营业时间时默认全天开放。
+            windows = weekly.get(str(day.isoweekday()), [])
+        ranges_for_day = [
+            (
+                _local_opening_boundary(day, window["start"], zone),
+                _local_opening_boundary(day, window["end"], zone),
+            )
+            for window in windows
+        ]
+        closure = temporary.get(day_key)
+        if closure:
+            if closure.get("closed_all_day"):
+                ranges_for_day = []
+            else:
+                closed = [
+                    (
+                        _local_opening_boundary(day, window["start"], zone),
+                        _local_opening_boundary(day, window["end"], zone),
+                    )
+                    for window in closure.get("intervals", [])
+                ]
+                ranges_for_day = _subtract_ranges(ranges_for_day, closed)
+        ranges.extend(ranges_for_day)
+        day += timedelta(days=1)
+    return _merged(ranges)
 
 
 def _day_bounds(day, zone):
@@ -339,33 +778,25 @@ def schedule(ctx, day, time_zone, body=None):
             ctx.db.refresh(row)
             if published_days(ctx.db, row, first, last):
                 raise conflict("calendar_day_managed", "请通过新版预约日历修改已发布日期")
-            windows = _merged([(utc(item.starts_at), utc(item.ends_at)) for item in body.windows])
-            if any(start < first or end > last for start, end in windows):
+            windows = [(utc(item.starts_at), utc(item.ends_at), item.service_location_ids) for item in body.windows]
+            if any(start < first or end > last for start, end, _ in windows):
                 raise BenefitError(422, "invalid_schedule_window", "开放时段须位于所选日期内")
+            from app.services.service_location_changes import lock_location_change_resources, suspend_schedule_conflicts
+
+            resources = lock_location_change_resources(ctx.db, None, now, partner_id=row.id)
+            locations = load_selected_locations(ctx.db, row, {location_id for _, _, ids in windows for location_id in ids})
+            validate_location_windows(windows, locations)
+            suspend_schedule_conflicts(ctx, row, first, last, windows, now, resources)
+            busy = busy_windows(ctx.db, row.user_id, first, last, now)
+            merged = _merged([(start, end) for start, end, _ in windows])
             # 一天的替换保留跨边界历史部分，也保留已预约的有效占用。
             for start, end in busy:
                 if end > now and not any(
-                    a <= max(start, first) and min(end, last) <= b for a, b in windows
+                    a <= max(start, first) and min(end, last) <= b for a, b in merged
                 ):
                     raise conflict("appointment_slot_unavailable", "不能移除已预约的时段")
-            for old in existing:
-                old.is_del = True
-                stamp(old, ctx.actor_id)
-                if utc(old.starts_at) < first:
-                    windows.append((utc(old.starts_at), first))
-                if utc(old.ends_at) > last:
-                    windows.append((last, utc(old.ends_at)))
-            for start, end in windows:
-                ctx.db.add(
-                    new_row(
-                        YouthPartnerAvailability,
-                        ctx.actor_id,
-                        partner_id=row.id,
-                        starts_at=start,
-                        ends_at=end,
-                    )
-                )
-            ctx.db.flush()
+            protect_booked_locations(ctx.db, row.user_id, first, last, now, windows, "appointment_slot_unavailable")
+            replace_availability_windows(ctx, row.id, existing, first, last, windows)
             existing = _opening_rows(ctx.db, row.id, first, last)
         return {
             "time_zone": time_zone,
@@ -373,6 +804,7 @@ def schedule(ctx, day, time_zone, body=None):
                 {
                     "starts_at": max(utc(row.starts_at), first),
                     "ends_at": min(utc(row.ends_at), last),
+                    "service_location_ids": window_location_ids(row),
                 }
                 for row in existing
             ],
@@ -450,9 +882,9 @@ def schedule_bounds(location, now):
 
 @dataclass
 class BookingScheduleData:
-    openings: dict[int, list[tuple[datetime, datetime]]]
+    openings: dict[int, list[tuple[datetime, datetime, list[int] | None]]]
     published: dict[int, dict[date, YouthPartnerCalendarDay]]
-    provider_busy: dict[int, list[tuple[datetime, datetime]]]
+    provider_busy: dict[int, list[ProviderBookingWindow]]
     customer_busy: list[tuple[datetime, datetime]]
 
 
@@ -479,8 +911,8 @@ def load_booking_schedule_data(db, partners, locations, grant, now):
         _opening_query(extended_first, extended_last).where(
             YouthPartnerAvailability.partner_id.in_(partner_ids)
         )
-    ):
-        openings[row.partner_id].append((utc(row.starts_at), utc(row.ends_at)))
+    ).unique():
+        openings[row.partner_id].append(availability_plan(row))
 
     calendar_partners = [partner for partner in partners if partner.calendar_time_zone]
     if calendar_partners:
@@ -491,12 +923,17 @@ def load_booking_schedule_data(db, partners, locations, grant, now):
             ).where(YouthPartnerCalendarDay.partner_id.in_([p.id for p in calendar_partners]))
         ):
             published[row.partner_id][row.schedule_date] = row
-    for user_id, start, end in db.execute(
-        _busy_query(extended_first, extended_last, now).where(
-            BenefitServiceOrder.assignee_user_id.in_(user_ids)
-        )
+    travel_gap = cross_location_travel_gap()
+    for user_id, start, end, service_start, service_end, master_id in db.execute(
+        _provider_booking_query(
+            min(extended_first, first - travel_gap),
+            max(extended_last, last + travel_gap),
+            now,
+        ).where(BenefitServiceOrder.assignee_user_id.in_(user_ids))
     ):
-        provider_busy[user_id].append((utc(start), utc(end)))
+        provider_busy[user_id].append(
+            _provider_booking_window(start, end, service_start, service_end, master_id)
+        )
     customer_busy = recipient_windows(db, grant.recipient_user_id, first, last, now)
     return BookingScheduleData(openings, published, provider_busy, customer_busy)
 
@@ -529,19 +966,27 @@ def classify_slots(db, partner, location, version, grant, now, *, balance=None, 
     duration = timedelta(minutes=version.offline_duration_minutes)
     before = timedelta(minutes=location.travel_before_minutes)
     after = timedelta(minutes=location.travel_after_minutes)
+    travel_gap = cross_location_travel_gap()
     if schedule_data is None:
-        opening = _merged([
-            (utc(row.starts_at), utc(row.ends_at))
-            for row in _opening_rows(db, partner.id, first - before, last + after)
-        ])
+        opening = selected_location_windows(
+            [availability_plan(row) for row in _opening_rows(db, partner.id, first - before, last + after)],
+            location.location_id,
+        )
         managed = published_days(db, partner, first, last)
-        provider_busy = busy_windows(db, partner.user_id, first - before, last + after, now)
+        provider_busy = [
+            _provider_booking_window(start, end, service_start, service_end, master_id)
+            for _, start, end, service_start, service_end, master_id in db.execute(
+                _provider_booking_query(
+                    first - max(before, travel_gap), last + max(after, travel_gap), now
+                ).where(BenefitServiceOrder.assignee_user_id == partner.user_id)
+            )
+        ]
         customer_busy = recipient_windows(db, grant.recipient_user_id, first, last, now)
     else:
         # 使用与单伙伴查询一致的各地点边界裁剪批量读取的数据。
-        opening = _merged(_overlapping_windows(
-            schedule_data.openings.get(partner.id, []), first - before, last + after
-        ))
+        opening = _overlapping_windows(selected_location_windows(
+            schedule_data.openings.get(partner.id, []), location.location_id
+        ), first - before, last + after)
         managed = {}
         if partner.calendar_time_zone:
             start_day, end_day = _published_bounds(partner, first, last)
@@ -550,21 +995,30 @@ def classify_slots(db, partner, location, version, grant, now, *, balance=None, 
                 for day, row in schedule_data.published.get(partner.id, {}).items()
                 if start_day <= day <= end_day
             }
-        provider_busy = _overlapping_windows(
-            schedule_data.provider_busy.get(partner.user_id, []), first - before, last + after
-        )
+        provider_busy = schedule_data.provider_busy.get(partner.user_id, [])
         customer_busy = _overlapping_windows(schedule_data.customer_busy, first, last)
+    opening = _intersect_ranges(
+        opening,
+        location_open_windows(
+            location,
+            first - timedelta(minutes=location.travel_before_minutes),
+            last + timedelta(minutes=location.travel_after_minutes),
+        ),
+    )
     calendar_zone = _zone(partner.calendar_time_zone) if partner.calendar_time_zone else zone
     valid_from, valid_until = utc(grant.valid_from), utc(grant.valid_until)
     no_quota = (
         balance is not None and balance.used_count + balance.reserved_count >= balance.granted_count
+    )
+    conflicts = _provider_conflict_windows(
+        provider_busy, location.location_id, before, after, travel_gap
     )
     for start in _start_times(
         max(first, now), last, zone, calendar_zone, managed, opening, before, after, duration
     ):
         finish = start + duration
         status, reason = "available", None
-        if any(a < finish + after and start - before < b for a, b in provider_busy):
+        if any(a < finish and start < b for a, b in conflicts):
             status = "occupied"
         else:
             if start <= now + MIN_LEAD:
@@ -598,8 +1052,21 @@ def partner_booking_slots(
     if schedule_data is None:
         schedule_data = load_booking_schedule_data(db, [partner], locations, grant, now)
     by_rule = defaultdict(list)
+    booked_location_ids = {
+        window.service_location_id for window in schedule_data.provider_busy.get(partner.user_id, [])
+    }
     for location in locations:
-        rule = (location.time_zone, location.travel_before_minutes, location.travel_after_minutes)
+        rule = (
+            location.time_zone,
+            location.travel_before_minutes,
+            location.travel_after_minutes,
+            json.dumps(location.weekly_opening_hours, sort_keys=True),
+            json.dumps(location.holiday_opening_overrides, sort_keys=True),
+            json.dumps(location.temporary_closures, sort_keys=True),
+            tuple(selected_location_windows(schedule_data.openings.get(partner.id, []), location.location_id)),
+            # 同一地点预约与跨地点预约有不同的通勤约束，不能错误共享计算结果。
+            location.location_id if location.location_id in booked_location_ids else None,
+        )
         by_rule[rule].append(location)
 
     for group in by_rule.values():
@@ -621,6 +1088,9 @@ def get_slots(ctx, balance_id, partner_id, location_id):
         partner = eligible_partner(ctx, version.id, partner_id, location.area_code)
         return {
             "time_zone": location.time_zone,
+            "location_id": location.id,
+            "grant_location_id": location.id,
+            "service_location_id": location.location_id,
             "slots": list(available_slots(ctx.db, partner, location, version, grant, now_utc())),
         }
 

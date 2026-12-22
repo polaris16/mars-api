@@ -524,6 +524,7 @@ class BenefitIssueView(BaseModel):
 class BenefitOrderView(BaseModel):
     id: int = Field(serialization_alias="order_id")
     balance_id: int
+    booking_request_id: int | None = None
     status: OrderStatus
     version: int
     memory_session_id: int | None

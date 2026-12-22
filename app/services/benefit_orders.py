@@ -34,7 +34,7 @@ from app.services.benefit_common import (
 )
 
 ORDER_FIELDS = (
-    "id balance_id status version memory_session_id assignee_user_id scheduled_start_at "
+    "id balance_id booking_request_id status version memory_session_id assignee_user_id scheduled_start_at "
     "scheduled_end_at reserved_at started_at finished_at result_ref terminal_reason created_at"
 )
 EVENT_FIELDS = "id order_version action from_status to_status reserved_delta used_delta event_data"
@@ -73,6 +73,7 @@ class BenefitOrderService:
         if isinstance(location, dict) and "id" in location:
             location = dict(location)
             location["location_id"] = location.pop("id")
+            location.setdefault("grant_location_id", location["location_id"])
             request_data["location"] = location
         view = {
             **display(row, ORDER_FIELDS),
@@ -116,6 +117,9 @@ class BenefitOrderService:
             event_data=data or {},
         )
         ctx.db.add(event)
+        from app.services.benefit_booking_requests import sync_request
+
+        sync_request(ctx, row, action)
         flush_unique(ctx.db)
         return event
 
@@ -124,7 +128,7 @@ class BenefitOrderService:
         values = body.model_dump(mode="json")
         with ctx.db.begin():
             # 同一申请人跨余额并发重放也使用统一的幂等范围。
-            active_row(ctx.db, User, ctx.actor_id, lock=True)
+            active_row(ctx.db, User, ctx.actor_id, lock=True, no_key_update=True)
             balance = active_row(ctx.db, BenefitBalance, balance_id, lock=True)
             grant = active_row(ctx.db, BenefitGrant, balance.grant_id)
             if grant.status != "claimed" or grant.recipient_user_id != ctx.actor_id:
@@ -165,10 +169,14 @@ class BenefitOrderService:
                 key: values[key] for key in ("contact_phone", "address") if values[key] is not None
             }
             digest = keys.fingerprint(version, "order-create", submitted)
+            from app.services.benefit_booking_requests import create_request
+
+            request = create_request(ctx, service.service_id, "requested")
             row = new_row(
                 BenefitServiceOrder,
                 ctx.actor_id,
                 balance_id=balance_id,
+                booking_request_id=request.id,
                 requested_by_user_id=ctx.actor_id,
                 idempotency_key=idem,
                 request_digest=digest,

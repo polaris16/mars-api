@@ -3,7 +3,8 @@
 from datetime import date
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import AwareDatetime
 
 from app.api.dependencies import PaginateOnly
 from app.api.endpoints.benefits import BenefitRoute, Context, Key, Page, Storage, require_benefits
@@ -27,6 +28,14 @@ from app.schemas.youth_partners import (
     RatingInput,
     RatingView,
     ServiceLocationsInput,
+    EnterpriseServiceLocationCreate,
+    EnterpriseServiceLocationPatch,
+    EnterpriseServiceLocationView,
+    ServiceLocationSupervisionInput,
+    ServiceLocationSupervisionView,
+    PartnerServiceLocationView,
+    ServiceLocationBindingView,
+    ServiceLocationBindingsInput,
     SlotUpdate,
     PartnerApplicationView,
     PartnerCardView,
@@ -40,6 +49,7 @@ from app.schemas.youth_partners import (
 )
 from app.services import youth_partner_bookings as bookings
 from app.services import youth_partner_details as details
+from app.services import enterprise_service_locations as enterprise_locations
 from app.services import youth_partner_profiles as profiles
 from app.services import youth_partner_schedule as schedule
 
@@ -55,10 +65,23 @@ IDENTITY = f"{ME}/youth-partner-identity"
 OPS = "/ops/youth-partners"
 AVAILABILITY = f"{ME}/youth-partner-availability"
 PLACE = "/enterprises/{enterprise_id}/benefit-grants/{grant_id}/service-locations"
+ENTERPRISE_LOCATIONS = "/enterprises/{enterprise_id}/service-locations"
+OPERATOR_LOCATIONS = "/ops/service-locations"
+SUPERVISED_LOCATIONS = "/ops/enterprise-service-locations"
 BALANCE = f"{ME}/benefit-balances/{{balance_id}}"
 ORDER = f"{ME}/benefit-service-orders/{{id}}"
 FULFILLMENT = "/fulfillment/benefit-service-orders"
 MARKS = f"{ME}/youth-partner-marks"
+
+
+def _grant_location_id(grant_location_id: int | None, legacy_location_id: int | None):
+    if (
+        grant_location_id is not None
+        and legacy_location_id is not None
+        and grant_location_id != legacy_location_id
+    ):
+        raise HTTPException(422, "grant_location_id conflicts with deprecated location_id")
+    return grant_location_id if grant_location_id is not None else legacy_location_id
 
 
 @router.get(
@@ -71,9 +94,16 @@ def get_youth_partner_details(
     storage: Storage,
     partner_id: Id,
     balance_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
-    location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+    grant_location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+    location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1, deprecated=True)] = None,
 ):
-    return details.get_details(ctx, storage, partner_id, balance_id, location_id)
+    return details.get_details(
+        ctx,
+        storage,
+        partner_id,
+        balance_id,
+        _grant_location_id(grant_location_id, location_id),
+    )
 
 
 @router.patch(
@@ -199,6 +229,18 @@ def get_youth_partner_availability(
     return schedule.schedule(ctx, day, time_zone)
 
 
+@router.get(
+    f"{ME}/youth-partner-service-locations", response_model=BenefitPage[PartnerServiceLocationView],
+    summary="列出本人可选择的开放服务地点",
+)
+def list_partner_service_locations(
+    ctx: Context, page: Page, starts_at: AwareDatetime | None = None,
+    ends_at: AwareDatetime | None = None, sort: Literal["default"] = "default",
+    paginate: PaginateOnly = True,
+):
+    return enterprise_locations.partner_available_locations(ctx, page.number, page.size, starts_at, ends_at)
+
+
 @router.put(AVAILABILITY, response_model=ScheduleView, summary="替换本人指定日期的开放时段")
 def replace_youth_partner_availability(
     ctx: Context,
@@ -210,19 +252,178 @@ def replace_youth_partner_availability(
 
 
 @router.get(
-    PLACE, response_model=list[ServiceLocationView], summary="列出本机构该发放记录的可预约地点"
+    PLACE, response_model=list[ServiceLocationView], summary="列出本机构该权益已绑定的全部地点（含关闭地点）"
 )
 def get_grant_service_locations(ctx: Context, enterprise_id: Id, grant_id: Id):
     return schedule.manage_locations(ctx, enterprise_id, grant_id)
 
 
 @router.put(
-    PLACE, response_model=list[ServiceLocationView], summary="替换本机构该发放记录的可预约地点"
+    PLACE, response_model=list[ServiceLocationView], summary="替换本机构该权益的地点绑定"
 )
 def replace_grant_service_locations(
     ctx: Context, enterprise_id: Id, grant_id: Id, body: ServiceLocationsInput
 ):
     return schedule.manage_locations(ctx, enterprise_id, grant_id, body)
+
+
+@router.get(
+    f"{ENTERPRISE_LOCATIONS}/available",
+    response_model=BenefitPage[EnterpriseServiceLocationView],
+    summary="列出企业可绑定的开放服务地点",
+)
+def list_available_enterprise_service_locations(
+    ctx: Context,
+    enterprise_id: Id,
+    page: Page,
+    service_type: Literal["benefit"] = "benefit",
+):
+    return enterprise_locations.available_locations(
+        ctx, enterprise_id, service_type, page.number, page.size
+    )
+
+
+@router.get(
+    OPERATOR_LOCATIONS,
+    response_model=BenefitPage[EnterpriseServiceLocationView],
+    summary="列出运营方维护的服务地点",
+)
+def list_operator_service_locations(
+    ctx: Context,
+    page: Page,
+    service_type: Literal["benefit"] | None = None,
+    is_open: bool | None = None,
+    sort: Literal["default"] = "default",
+    paginate: PaginateOnly = True,
+):
+    return enterprise_locations.list_operator_locations(
+        ctx, page.number, page.size, service_type, is_open
+    )
+
+
+@router.post(
+    OPERATOR_LOCATIONS,
+    status_code=201,
+    response_model=EnterpriseServiceLocationView,
+    summary="创建运营方服务地点",
+)
+def create_operator_service_location(ctx: Context, body: EnterpriseServiceLocationCreate):
+    return enterprise_locations.create_operator_location(ctx, body)
+
+
+@router.get(
+    f"{OPERATOR_LOCATIONS}/{{location_id}}",
+    response_model=EnterpriseServiceLocationView,
+    summary="读取运营方服务地点详情",
+)
+def read_operator_service_location(ctx: Context, location_id: Id):
+    return enterprise_locations.read_operator_location(ctx, location_id)
+
+
+@router.patch(
+    f"{OPERATOR_LOCATIONS}/{{location_id}}",
+    response_model=EnterpriseServiceLocationView,
+    summary="修改运营方地点资料、营业规则与启闭状态",
+)
+def update_operator_service_location(ctx: Context, location_id: Id, body: EnterpriseServiceLocationPatch):
+    return enterprise_locations.update_operator_location(ctx, location_id, body)
+
+
+@router.get(
+    SUPERVISED_LOCATIONS,
+    response_model=BenefitPage[ServiceLocationSupervisionView],
+    summary="监管企业服务地点列表",
+)
+def list_supervised_service_locations(
+    ctx: Context,
+    page: Page,
+    enterprise_id: Id | None = None,
+    service_type: Literal["benefit"] | None = None,
+    is_open: bool | None = None,
+    platform_enabled: bool | None = None,
+    sort: Literal["default"] = "default",
+    paginate: PaginateOnly = True,
+):
+    return enterprise_locations.list_supervised_locations(
+        ctx, page.number, page.size, enterprise_id, service_type, is_open, platform_enabled,
+    )
+
+
+@router.get(
+    f"{SUPERVISED_LOCATIONS}/{{location_id}}",
+    response_model=ServiceLocationSupervisionView,
+    summary="监管企业服务地点详情",
+)
+def read_supervised_service_location(ctx: Context, location_id: Id):
+    return enterprise_locations.read_supervised_location(ctx, location_id)
+
+
+@router.patch(
+    f"{SUPERVISED_LOCATIONS}/{{location_id}}/supervision",
+    response_model=ServiceLocationSupervisionView,
+    summary="平台暂停或解除企业服务地点监管",
+)
+def update_service_location_supervision(ctx: Context, location_id: Id, body: ServiceLocationSupervisionInput):
+    return enterprise_locations.update_location_supervision(ctx, location_id, body)
+
+
+@router.get(
+    ENTERPRISE_LOCATIONS,
+    response_model=BenefitPage[EnterpriseServiceLocationView],
+    summary="列出企业维护的服务地点",
+)
+def list_enterprise_service_locations(
+    ctx: Context,
+    enterprise_id: Id,
+    page: Page,
+    service_type: Literal["benefit"] | None = None,
+):
+    return enterprise_locations.list_enterprise_locations(
+        ctx, enterprise_id, page.number, page.size, service_type
+    )
+
+
+@router.post(
+    ENTERPRISE_LOCATIONS,
+    status_code=201,
+    response_model=EnterpriseServiceLocationView,
+    summary="创建企业服务地点",
+)
+def create_enterprise_service_location(
+    ctx: Context, enterprise_id: Id, body: EnterpriseServiceLocationCreate
+):
+    return enterprise_locations.create_enterprise_location(ctx, enterprise_id, body)
+
+
+@router.get(
+    f"{ENTERPRISE_LOCATIONS}/{{location_id}}",
+    response_model=EnterpriseServiceLocationView,
+    summary="读取企业服务地点详情",
+)
+def read_enterprise_service_location(ctx: Context, enterprise_id: Id, location_id: Id):
+    return enterprise_locations.read_enterprise_location(ctx, enterprise_id, location_id)
+
+
+@router.patch(
+    f"{ENTERPRISE_LOCATIONS}/{{location_id}}",
+    response_model=EnterpriseServiceLocationView,
+    summary="修改企业服务地点资料与开放时段",
+)
+def update_enterprise_service_location(
+    ctx: Context, enterprise_id: Id, location_id: Id, body: EnterpriseServiceLocationPatch
+):
+    return enterprise_locations.update_enterprise_location(ctx, enterprise_id, location_id, body)
+
+
+@router.put(
+    f"{PLACE}/bindings",
+    response_model=list[ServiceLocationBindingView],
+    summary="替换一份权益可使用的服务地点",
+)
+def replace_grant_service_location_bindings(
+    ctx: Context, enterprise_id: Id, grant_id: Id, body: ServiceLocationBindingsInput
+):
+    return enterprise_locations.bind_grant_locations(ctx, enterprise_id, grant_id, body)
 
 
 @router.get(
@@ -244,7 +445,8 @@ def list_youth_partners(
     balance_id: Id,
     page: Page,
     storage: Storage,
-    location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+    grant_location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+    location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1, deprecated=True)] = None,
     keyword: Annotated[str | None, Query(max_length=100)] = None,
     tag: Annotated[str | None, Query(max_length=32)] = None,
     available_today: bool = False,
@@ -257,7 +459,7 @@ def list_youth_partners(
         balance_id,
         page.number,
         page.size,
-        location_id,
+        _grant_location_id(grant_location_id, location_id),
         keyword,
         tag,
         available_today,
@@ -271,8 +473,15 @@ def list_youth_partners(
     summary="查询青年伙伴在指定地点的可约时间",
 )
 def list_youth_partner_slots(
-    ctx: Context, balance_id: Id, id: Id, location_id: Annotated[int, Query(gt=0, le=2**63 - 1)]
+    ctx: Context,
+    balance_id: Id,
+    id: Id,
+    grant_location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+    location_id: Annotated[int | None, Query(gt=0, le=2**63 - 1, deprecated=True)] = None,
 ):
+    location_id = _grant_location_id(grant_location_id, location_id)
+    if location_id is None:
+        raise HTTPException(422, "grant_location_id is required")
     return schedule.get_slots(ctx, balance_id, id, location_id)
 
 

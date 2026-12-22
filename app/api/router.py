@@ -29,6 +29,10 @@ from app.api.endpoints.youth_partner_calendar import router as youth_partner_cal
 from app.api.endpoints.chat import router as chat_router
 from app.api.endpoints.family_prompts import router as family_prompts_router
 from app.api.endpoints.wishes import router as wishes_router
+from app.api.endpoints.notifications import router as notifications_router
+from app.api.endpoints.benefit_coordination import router as benefit_coordination_router
+from app.api.endpoints.benefit_coordination import user_router as order_coordination_router
+from app.api.endpoints.benefit_booking_requests import router as booking_requests_router
 
 api_router = APIRouter()
 api_router.include_router(auth_router)  # 注册认证接口。
@@ -60,3 +64,7 @@ api_router.include_router(youth_partner_calendar_router)
 api_router.include_router(chat_router)
 api_router.include_router(family_prompts_router)
 api_router.include_router(wishes_router)
+api_router.include_router(notifications_router)
+api_router.include_router(benefit_coordination_router)
+api_router.include_router(order_coordination_router)
+api_router.include_router(booking_requests_router)

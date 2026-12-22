@@ -84,11 +84,12 @@ def paginate(
     return page_data([render(row) for row in rows], page, size, total)
 
 
-def active_row(db: Session, model, row_id: int, *, lock: bool = False):
+def active_row(db: Session, model, row_id: int, *, lock: bool = False, no_key_update: bool = False):
     query = select(model).where(model.id == row_id, model.is_del.is_(False))
-    row = db.scalar(
-        query.with_for_update().execution_options(populate_existing=True) if lock else query
-    )
+    if lock:
+        # PostgreSQL 的 FOR NO KEY UPDATE 保留写入互斥，允许其他事务校验外键引用。
+        query = query.with_for_update(key_share=no_key_update).execution_options(populate_existing=True)
+    row = db.scalar(query)
     if row is None:
         raise missing()
     return row
@@ -147,7 +148,7 @@ class BenefitContext:
                 EnterpriseMember.user_id == self.actor_id,
                 EnterpriseMember.is_del.is_(False),
                 EnterpriseMember.status == "active",
-            )
+            ).execution_options(populate_existing=lock)
         )
         if member is None or enterprise.status != "active":
             raise missing()

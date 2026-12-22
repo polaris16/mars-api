@@ -35,6 +35,12 @@ class BenefitGrantServiceLocation(AuditFields, Base):
         nullable=False,
         comment="权益发放记录 ID",
     )
+    location_id = Column(
+        BigInteger,
+        ForeignKey("t_service_location.id", name="fk_benefit_grant_location_master", ondelete="RESTRICT"),
+        nullable=False,
+        comment="关联的通用服务地点总表 ID",
+    )
     name = Column(String(100), nullable=False, comment="地点展示名称")
     area_code = Column(String(32), nullable=False, comment="伙伴覆盖区域编码")
     time_zone = Column(String(64), nullable=False, comment="地点的 IANA 时区名称")

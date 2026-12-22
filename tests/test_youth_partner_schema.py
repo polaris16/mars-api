@@ -53,6 +53,9 @@ def test_youth_upgrade_adds_documented_tables_without_changing_business_rows():
                 "message_to_users",
                 "service_duration_seconds",
                 "calendar_time_zone",
+                # Added later by the shared service-location migration.
+                "location_id",
+                "locations_explicit",
             }:
                 continue
             assert f"COMMENT ON COLUMN {table_name}.{column.name}" in sql

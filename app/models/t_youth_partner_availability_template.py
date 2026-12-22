@@ -27,7 +27,7 @@ class YouthPartnerAvailabilityTemplate(AuditFields, Base):
         JSONB,
         nullable=False,
         server_default=text("'[]'"),
-        comment="模板开放区间，起止为当地午夜起的分钟数",
+        comment="模板开放区间，起止为当地午夜起的分钟数，并保存候选服务地点主表 ID",
     )
     booking_start_minutes = Column(
         ARRAY(SmallInteger),

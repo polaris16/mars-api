@@ -216,3 +216,7 @@ uv run pytest -s tests/test_recording_media.py
 3. 在 `services/` 实现业务逻辑、数据库读写及事务。
 4. 在 `api/endpoints/` 定义接口，通过 `Depends` 注入会话及 Service。
 5. 在 `api/router.py` 注册模块路由，并按需生成、执行表结构迁移。
+
+### 权益生命周期 Worker
+
+`uv run python -m app.run_stack` 默认也会启动 `benefits` Worker。它每 60 秒检查一次权益过期、无人确认预约和企业服务地点开放状态；可通过 `--interval-seconds` 调整周期。独立运行可用 `uv run python -m app.workers.benefits`，执行单轮检查用 `uv run python -m app.workers.benefits --once`。关闭主进程时该 Worker 与其他受管进程一同退出。

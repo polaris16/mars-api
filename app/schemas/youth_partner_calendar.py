@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.schemas.benefits import BenefitInput
-from app.schemas.youth_partners import ServiceLocationView, zone_for
+from app.schemas.youth_partners import LocationIds, ServiceLocationView, zone_for
 
 TemplateKind = Literal["workday", "restday"]
 CalendarStatus = Literal["unset", "legacy", "published", "closed"]
@@ -23,6 +23,7 @@ TimeZone = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 class LocalWindow(BenefitInput):
     start_local: StartTime
     end_local: EndTime
+    service_location_ids: list[int] | None = None
 
     @model_validator(mode="after")
     def check_end(self):
@@ -31,8 +32,19 @@ class LocalWindow(BenefitInput):
         return self
 
 
+class SelectedLocalWindow(LocalWindow):
+    service_location_ids: LocationIds
+
+    @model_validator(mode="after")
+    def unique_locations(self):
+        if len(set(self.service_location_ids)) != len(self.service_location_ids):
+            raise ValueError("服务地点 ID 不可重复")
+        self.service_location_ids.sort()
+        return self
+
+
 class ScheduleInput(BenefitInput):
-    windows: Annotated[list[LocalWindow], Field(max_length=48)]
+    windows: Annotated[list[SelectedLocalWindow], Field(max_length=48)]
     booking_start_times: Annotated[list[StartTime], Field(max_length=48)]
 
     @model_validator(mode="after")
@@ -141,12 +153,15 @@ class BookingCalendarView(BaseModel):
     time_zone: str
     today: date
     location_id: int
+    grant_location_id: int
+    service_location_id: int
     service_duration_minutes: int
     days: list[BookingDateView]
 
 
 class BookingOptionSlotView(AbsoluteWindow):
     available_location_ids: list[int]
+    available_grant_location_ids: list[int]
 
 
 class BookingOptionDateView(BaseModel):

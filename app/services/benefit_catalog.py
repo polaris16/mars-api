@@ -44,6 +44,7 @@ from app.services.benefit_common import (
     stamp,
     utc,
 )
+from app.services.service_location_lifecycle import reconcile_enterprise_service_locations
 from app.services.product_experience import available_provider
 
 ENTERPRISE_FIELDS = "id code display_name icon_url status"
@@ -146,6 +147,23 @@ def scoped_purchase(db, batch_id: int, enterprise_id: int, *, lock: bool = False
     )
     if row is None:
         raise missing()
+    return row
+
+
+def lock_purchase(db, batch_id: int, *, additional_enterprise_id: int | None = None):
+    """采购写入先锁企业，再锁批次；草稿转移涉及的企业按 ID 排序。"""
+    original = active_row(db, BenefitPurchaseBatch, batch_id)
+    enterprise_id = original.enterprise_id
+    enterprise_ids = {enterprise_id}
+    if additional_enterprise_id is not None:
+        enterprise_ids.add(additional_enterprise_id)
+    for owner_id in sorted(enterprise_ids):
+        # 已发放权益的领取及到期清理仍可处理历史企业记录。
+        if db.get(Enterprise, owner_id, with_for_update=True, populate_existing=True) is None:
+            raise missing()
+    row = active_row(db, BenefitPurchaseBatch, batch_id, lock=True)
+    if row.enterprise_id != enterprise_id:
+        raise conflict("benefit_purchase_conflict", "采购所属企业已变更，请刷新后重试")
     return row
 
 
@@ -305,7 +323,7 @@ class BenefitCatalogService:
     def replace_staff(self, ctx, user_id, body):
         with ctx.db.begin():
             ctx.require_platform("admin")
-            active_row(ctx.db, User, user_id, lock=True)
+            active_row(ctx.db, User, user_id, lock=True, no_key_update=True)
             rows = {
                 row.role: row
                 for row in ctx.db.scalars(
@@ -737,14 +755,17 @@ class BenefitCatalogService:
     def write_purchase(self, ctx, body, batch_id=None):
         with ctx.db.begin():
             ctx.require_platform("admin", "ops")
-            active_row(ctx.db, Enterprise, body.enterprise_id)
+            if batch_id is None:
+                active_row(ctx.db, Enterprise, body.enterprise_id, lock=True)
+            else:
+                row = lock_purchase(ctx.db, batch_id, additional_enterprise_id=body.enterprise_id)
+                active_row(ctx.db, Enterprise, body.enterprise_id)
             if active_row(ctx.db, BenefitPackage, body.package_id).status != "published":
                 raise conflict("benefit_package_unavailable", "仅已发布权益包可采购")
             if batch_id is None:
                 row = new_row(BenefitPurchaseBatch, ctx.actor_id, **body.model_dump())
                 ctx.db.add(row)
             else:
-                row = active_row(ctx.db, BenefitPurchaseBatch, batch_id, lock=True)
                 self.require_draft(row)
                 different_enterprise = row.enterprise_id != body.enterprise_id
                 if (
@@ -769,7 +790,7 @@ class BenefitCatalogService:
     def change_purchase_state(self, ctx, batch_id, state, paid_at=None):
         with ctx.db.begin():
             ctx.require_platform("admin", "ops")
-            row = active_row(ctx.db, BenefitPurchaseBatch, batch_id, lock=True)
+            row = lock_purchase(ctx.db, batch_id)
             if row.status != state:
                 if state == "active":
                     self.require_draft(row)
@@ -790,6 +811,9 @@ class BenefitCatalogService:
                     row.closed_at = now_utc()
                 row.status = state
                 stamp(row, ctx.actor_id)
+                reconcile_enterprise_service_locations(
+                    ctx.db, row.enterprise_id, ctx.actor_id, now=now_utc()
+                )
             return purchase_view(ctx.db, row, private=True)
 
     def replace_contacts(self, ctx, enterprise_id, batch_id, body):

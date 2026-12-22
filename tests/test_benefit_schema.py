@@ -28,6 +28,12 @@ BENEFIT_TABLES = {
     "t_benefit_order_event",
 }
 AUDIT_COLUMNS = {"created_by", "created_at", "updated_by", "updated_at", "is_del"}
+LATER_BENEFIT_TABLES = {
+    "t_benefit_booking_request",
+    "t_benefit_grant_service_location",
+    "t_benefit_coordination_case",
+    "t_benefit_coordination_event",
+}
 
 
 def _migration_sql(*, upgrade: bool) -> str:
@@ -43,9 +49,9 @@ def _migration_sql(*, upgrade: bool) -> str:
 def test_benefit_model_registration_comments_and_reference_chain():
     tables = Base.metadata.tables
     assert {name for name in tables if name.startswith(("t_benefit_", "t_enterprise"))} == (
-        BENEFIT_TABLES | {"t_benefit_grant_service_location"}
+        BENEFIT_TABLES | LATER_BENEFIT_TABLES
     )
-    for name in BENEFIT_TABLES:
+    for name in BENEFIT_TABLES | LATER_BENEFIT_TABLES:
         table = tables[name]
         assert table.comment and AUDIT_COLUMNS <= set(table.c.keys())
         for column in table.columns:
@@ -65,6 +71,16 @@ def test_benefit_model_registration_comments_and_reference_chain():
     assert {fk.target_fullname for fk in tables["t_benefit_order_event"].foreign_keys} == {
         "t_benefit_service_order.id",
     }
+    assert {fk.target_fullname for fk in tables["t_benefit_coordination_case"].foreign_keys} == {
+        "t_benefit_booking_request.id",
+        "t_benefit_service_order.id",
+        "t_user.id",
+    }
+    assert {fk.target_fullname for fk in tables["t_benefit_coordination_event"].foreign_keys} == {
+        "t_benefit_coordination_case.id",
+        "t_benefit_service_order.id",
+        "t_user.id",
+    }
 
 
 def test_benefit_migration_adds_only_new_tables_and_integrity_checks():
@@ -77,6 +93,8 @@ def test_benefit_migration_adds_only_new_tables_and_integrity_checks():
         table = Base.metadata.tables[name]
         assert f"COMMENT ON TABLE {name} IS '{table.comment}'" in sql
         for column in table.columns:
+            if name == "t_benefit_service_order" and column.name == "booking_request_id":
+                continue
             # 线上处理器字段由后续产品体验迁移创建。
             if name == "t_benefit_service_version" and column.name in {
                 "online_handler",
@@ -107,7 +125,8 @@ def test_benefit_migration_adds_only_new_tables_and_integrity_checks():
             if constraint.name is not None:
                 assert f"CONSTRAINT {constraint.name} " in sql
         for index in table.indexes:
-            if index.name == "idx_benefit_order_recipient_schedule":
+            if index.name in {"idx_benefit_order_recipient_schedule", "idx_benefit_order_booking_request",
+                              "uq_benefit_order_booking_request_active"}:
                 continue
             assert f"INDEX {index.name} ON {name} " in sql
 

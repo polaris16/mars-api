@@ -31,7 +31,14 @@ from app.services.benefit_common import (
     stamp,
     utc,
 )
+from app.services.service_location_lifecycle import (
+    enterprise_id_for_grant,
+    reconcile_enterprise_service_locations,
+)
 from app.services.benefit_orders import BenefitOrderService, EVENT_FIELDS
+from app.services.benefit_coordination import case_for_request, link_rebooking, notify_rebooking_change
+from app.services.benefit_booking_requests import prepare_request, can_reschedule
+from app.services.notification_service import notify_users
 from app.services.youth_partner_schedule import (
     MIN_LEAD,
     classify_slots,
@@ -45,6 +52,57 @@ orders = BenefitOrderService()
 EARLY_CHECK_IN = timedelta(minutes=15)
 CODE_TTL = timedelta(minutes=5)
 CONFIRM_MAX = timedelta(hours=12)
+
+
+def notify_booking_change(ctx, order, booking, status, case=None):
+    """单次预约状态改变时通知相关双方，由原业务事务保证幂等。"""
+    customer_id, partner_id = order.requested_by_user_id, order.assignee_user_id
+    cancel_recipient = partner_id if ctx.actor_id == customer_id else customer_id
+    messages = {
+        "pending_confirmation": (
+            [partner_id], "您有新的青年伙伴预约", "请查看预约详情并及时确认",
+        ),
+        "confirmed": ([customer_id], "青年伙伴已接受您的预约", "请按预约时间前往服务地点"),
+        "rejected": ([customer_id], "青年伙伴未接受本次预约", "权益预占已释放，请重新选择预约"),
+        "cancelled": (
+            [cancel_recipient], "青年伙伴预约已取消",
+            "请查看预约详情" if ctx.actor_id == customer_id
+            else "权益预占已释放，请重新选择预约",
+        ),
+        "confirmation_expired": (
+            [customer_id, partner_id], "青年伙伴预约确认超时",
+            "本次预约已失效，权益预占已释放，预约者可重新选择预约",
+        ),
+        "no_show": (
+            [customer_id, partner_id], "青年伙伴预约未到场核销",
+            "本次预约已结束，权益预占已释放，预约者可重新选择预约",
+        ),
+        "completed": ([customer_id], "青年伙伴服务已完成", "您可以查看服务记录并进行评价"),
+    }
+    recipients, title, body = messages[status]
+    payload = {
+        "service_order_id": order.id,
+        "booking_request_id": order.booking_request_id,
+        "booking_status": status,
+        "partner_id": booking.partner_id,
+        "scheduled_start_at": utc(order.scheduled_start_at).isoformat(),
+        "scheduled_end_at": utc(order.scheduled_end_at).isoformat(),
+    }
+    if status == "pending_confirmation":
+        payload["confirm_by"] = utc(booking.confirm_by).isoformat()
+    if order.terminal_reason:
+        payload["reason_code"] = order.terminal_reason
+    notification_type = f"service_booking_{'created' if status == 'pending_confirmation' else status}"
+    event_key = f"service-booking:{order.id}:{order.version}"
+    if case is not None:
+        payload["coordination_case_id"] = case.id
+        if status == "pending_confirmation":
+            notification_type = "service_rebooking_created"
+            event_key = f"coordination-rebooking:{order.id}:created"
+        else:
+            notification_type = "service_rebooking_updated"
+            event_key = f"coordination-rebooking:{order.id}:{order.version}"
+    notify_users(ctx, recipients, event_key, notification_type, title, body, payload)
 
 
 def active_booking(db, order_id):
@@ -96,6 +154,8 @@ def order_view(ctx, row, balance, booking=None, *, fulfill=False, detail=False, 
     if not fulfill:
         if status in {"pending_confirmation", "confirmed"}:
             actions.append("cancel")
+        elif status in {"reschedule_required", "rejected", "confirmation_expired", "no_show", "cancelled"} and can_reschedule(ctx, row):
+            actions.append("reschedule")
         if _can_check_in(row, booking, now):
             actions.append("check_in_code")
     rating = (
@@ -145,7 +205,7 @@ def create_booking(ctx, balance_id, idem, body):
         "starts_at": starts_at.isoformat(),
     }
     with ctx.db.begin():
-        active_row(ctx.db, User, ctx.actor_id, lock=True)
+        active_row(ctx.db, User, ctx.actor_id, lock=True, no_key_update=True)
         # 对已提交的请求先查幂等键，历史地点被停用后仍可重放。
         previous = ctx.db.scalar(
             select(BenefitServiceOrder).where(
@@ -166,7 +226,7 @@ def create_booking(ctx, balance_id, idem, body):
         if profile.user_id not in orders.lock_providers(ctx.db, None, profile.user_id):
             raise conflict("benefit_provider_unavailable", "该伙伴当前不可预约")
         balance, grant, version = balance_for(ctx, balance_id, lock=True)
-        location = location_for(ctx, grant.id, body.location_id, lock=True)
+        location = location_for(ctx, grant.id, body.grant_location_id, lock=True)
         profile = eligible_partner(ctx, version.id, profile.id, location.area_code)
         now = now_utc()
         slot = next(
@@ -181,6 +241,10 @@ def create_booking(ctx, balance_id, idem, body):
             raise conflict("recipient_schedule_conflict", "您在该时段已有其他青年伙伴预约")
         if slot is None or slot["status"] != "available":
             raise conflict("appointment_slot_unavailable", "该时段已不可预约，请刷新档期")
+        request, previous_attempt = prepare_request(
+            ctx, version.service_id, body.booking_request_id, body.reschedule_of_order_id
+        )
+        case = case_for_request(ctx, request.id, lock=True) if previous_attempt is not None else None
         ends_at = slot["ends_at"]
         full_location = location_view(location, keys)
         public_location = {
@@ -193,9 +257,15 @@ def create_booking(ctx, balance_id, idem, body):
                 "travel_after_minutes",
             )
         }
+        public_location["grant_location_id"] = location.id
+        public_location["service_location_id"] = location.location_id
         private = {key: full_location[key] for key in ("name", "address", "arrival_notes")}
         private["time_zone"] = location.time_zone
         request_data = {"location": public_location}
+        if previous_attempt is not None:
+            request_data["reschedule_of_order_id"] = previous_attempt.id
+        if case is not None:
+            request_data["coordination_case_id"] = case.id
         if body.booking is not None:
             private["booking"] = body.booking
             request_data["has_booking_note"] = True
@@ -204,6 +274,7 @@ def create_booking(ctx, balance_id, idem, body):
             BenefitServiceOrder,
             ctx.actor_id,
             balance_id=balance.id,
+            booking_request_id=request.id,
             requested_by_user_id=ctx.actor_id,
             idempotency_key=idem,
             request_digest=digest,
@@ -233,6 +304,10 @@ def create_booking(ctx, balance_id, idem, body):
         balance.reserved_count += 1
         stamp(balance, ctx.actor_id)
         orders.record_event(ctx, row, idem, keys.current, digest, "create", None, 1)
+        if case is not None:
+            ctx.db.flush()
+            link_rebooking(ctx, case, previous_attempt, row)
+        notify_booking_change(ctx, row, booking, "pending_confirmation", case)
         return order_view(ctx, row, balance, booking, detail=True), True
 
 
@@ -335,6 +410,7 @@ def change_booking(ctx, order_id, idem, body, *, fulfill=True):
             stamp(booking, ctx.actor_id)
             row.result_ref = f"youth-partner/{row.id}/checked-in"
             event_action = "finish_partner_service"
+            status = "completed"
         else:
             if before != "reserved" or (action in {"confirm", "reject"} and booking.confirmed_at):
                 raise conflict("order_state_conflict", "当前预约状态不支持该操作")
@@ -342,15 +418,16 @@ def change_booking(ctx, order_id, idem, body, *, fulfill=True):
                 booking.confirmed_at = now
                 stamp(booking, ctx.actor_id)
                 event_action = "confirm_booking"
+                status = "confirmed"
             else:
                 if fulfill and action == "cancel" and booking.confirmed_at is None:
                     raise conflict("order_state_conflict", "请拒绝待确认预约并填写原因")
                 reason = body.reason_code if fulfill else body.reason
                 notes = body.reason_text if fulfill else None
-                outcome = "rejected" if action == "reject" else "cancelled"
-                _close(row, now, outcome, reason, notes)
+                status = "rejected" if action == "reject" else "cancelled"
+                _close(row, now, status, reason, notes)
                 reserved, event_action = -1, "cancel"
-                data = {"reason": reason, "reason_text": notes, "outcome": outcome}
+                data = {"reason": reason, "reason_text": notes, "outcome": status}
         _record(
             ctx,
             row,
@@ -363,6 +440,14 @@ def change_booking(ctx, order_id, idem, body, *, fulfill=True):
             reserved=reserved,
             data=data,
         )
+        case = notify_rebooking_change(ctx, row, status)
+        notify_booking_change(ctx, row, booking, status, case)
+        if action in {"finish", "reject", "cancel"}:
+            enterprise_id = enterprise_id_for_grant(ctx.db, balance.grant_id)
+            if enterprise_id is not None:
+                reconcile_enterprise_service_locations(
+                    ctx.db, enterprise_id, ctx.actor_id, now=now
+                )
         return order_view(ctx, row, balance, booking, fulfill=fulfill, detail=True)
 
 
@@ -518,5 +603,7 @@ def expire_bookings(db, limit=100):
                     reserved=-1,
                     data={"reason": reason},
                 )
+                case = notify_rebooking_change(ctx, row, reason)
+                notify_booking_change(ctx, row, booking, reason, case)
                 count += 1
     return count

@@ -79,9 +79,11 @@ from app.models.t_youth_partner_service import YouthPartnerService
 from app.models.t_youth_partner_identity_document import YouthPartnerIdentityDocument
 from app.models.t_youth_partner_identity_access import YouthPartnerIdentityAccess
 from app.models.t_youth_partner_availability import YouthPartnerAvailability
+from app.models.t_youth_partner_availability_location import YouthPartnerAvailabilityLocation
 from app.models.t_youth_partner_availability_template import YouthPartnerAvailabilityTemplate
 from app.models.t_youth_partner_calendar_day import YouthPartnerCalendarDay
 from app.models.t_benefit_grant_service_location import BenefitGrantServiceLocation
+from app.models.t_service_location import ServiceLocation
 from app.models.t_youth_partner_booking import YouthPartnerBooking
 from app.models.t_youth_partner_check_in_code import YouthPartnerCheckInCode
 from app.models.t_youth_partner_rating import YouthPartnerRating
@@ -89,6 +91,10 @@ from app.models.t_youth_partner_mark import YouthPartnerMark
 from app.models.t_chat_conversation import ChatConversation
 from app.models.t_chat_conversation_member import ChatConversationMember
 from app.models.t_chat_message import ChatMessage
+from app.models.t_user_notification import UserNotification
+from app.models.t_benefit_coordination_case import BenefitCoordinationCase
+from app.models.t_benefit_booking_request import BenefitBookingRequest
+from app.models.t_benefit_coordination_event import BenefitCoordinationEvent
 from app.models.t_family_prompt import FamilyPrompt
 from app.models.t_family_prompt_permission import FamilyPromptPermission
 
@@ -163,9 +169,11 @@ __all__ = [
     "YouthPartnerIdentityDocument",
     "YouthPartnerIdentityAccess",
     "YouthPartnerAvailability",
+    "YouthPartnerAvailabilityLocation",
     "YouthPartnerAvailabilityTemplate",
     "YouthPartnerCalendarDay",
     "BenefitGrantServiceLocation",
+    "ServiceLocation",
     "YouthPartnerBooking",
     "YouthPartnerCheckInCode",
     "YouthPartnerRating",
@@ -173,6 +181,10 @@ __all__ = [
     "ChatConversation",
     "ChatConversationMember",
     "ChatMessage",
+    "UserNotification",
+    "BenefitCoordinationCase",
+    "BenefitBookingRequest",
+    "BenefitCoordinationEvent",
     "MemoryInterviewQuestion",
     "MemoryInterviewReference",
 ]

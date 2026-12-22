@@ -19,6 +19,7 @@ from app.models import (
     BenefitService,
     BenefitServiceVersion,
     Enterprise,
+    User,
 )
 from app.schemas.benefits import (
     BenefitInvitationSort,
@@ -34,6 +35,7 @@ from app.services.benefit_catalog import (
     purchase_view,
     read_document,
     scoped_purchase,
+    lock_purchase,
 )
 from app.services.benefit_common import (
     BenefitError,
@@ -321,8 +323,10 @@ class BenefitGrantService:
             if row is None:
                 raise claim_unavailable()
             request = active_row(ctx.db, BenefitIssueRequest, row.issue_request_id)
-            batch = active_row(ctx.db, BenefitPurchaseBatch, request.purchase_batch_id, lock=True)
-            # 先锁定采购批次，再锁发放记录，并重新读取锁定后的状态。
+            # 领取写入用户引用，先锁账号，与预约写入顺序一致。
+            active_row(ctx.db, User, ctx.actor_id, lock=True, no_key_update=True)
+            batch = lock_purchase(ctx.db, request.purchase_batch_id)
+            # 企业、批次、发放记录依次加锁，并重新读取锁定后的状态。
             row = ctx.db.scalar(stmt.with_for_update().execution_options(populate_existing=True))
             if row is None:
                 raise claim_unavailable()

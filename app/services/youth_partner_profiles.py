@@ -164,7 +164,7 @@ def my_profile(ctx, storage):
 
 def save_profile(ctx, body, storage):
     with ctx.db.begin():
-        active_row(ctx.db, User, ctx.actor_id, lock=True)
+        active_row(ctx.db, User, ctx.actor_id, lock=True, no_key_update=True)
         row = partner_for_user(ctx, lock=True, required=False)
         _require_editable(row)
         if body.photo_asset_id is not None:
@@ -342,7 +342,7 @@ def review_application(ctx, partner_id, body):
     with ctx.db.begin():
         ctx.require_platform("admin", "ops")
         original = active_row(ctx.db, YouthPartnerProfile, partner_id)
-        active_row(ctx.db, User, original.user_id, lock=True)
+        active_row(ctx.db, User, original.user_id, lock=True, no_key_update=True)
         row = active_row(ctx.db, YouthPartnerProfile, partner_id, lock=True)
         if row.status != "pending_review":
             raise conflict("partner_review_state", "仅待审核的申请可处理")
