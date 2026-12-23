@@ -40,6 +40,11 @@ PLAN = {
 CLOSED = {"windows": [], "booking_start_times": []}
 
 
+def local_time(value: str, zone: str = "Asia/Shanghai") -> str:
+    assert value.endswith("Z")
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(ZoneInfo(zone)).strftime("%H:%M")
+
+
 def selected_plan(*locations):
     return {**PLAN, "windows": [{**window, "service_location_ids": list(locations)} for window in PLAN["windows"]]}
 
@@ -213,10 +218,10 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
     assert len(calendar["days"]) == 7 and not calendar["days"][0]["slots"]
     when = calendar["days"][1]
     assert when["date"] == day and when["available_count"] == 2
-    by_start = [s["starts_at"][11:16] for s in when["slots"]]
+    by_start = [local_time(s["starts_at"]) for s in when["slots"]]
     assert by_start == ["10:00", "11:10"]
     second = when["slots"][1]
-    assert second["ends_at"][11:16] == "11:55"
+    assert local_time(second["ends_at"]) == "11:55"
     assert len(send(client, "GET", slots, customer)["slots"]) == 2
     send(client, "GET", f"{daily}?location_id={location['location_id']}", partner, expected=404)
     booking_path = f"{base}/youth-partner-bookings"
@@ -238,6 +243,8 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
         uuid4(),
     )
     booked = send(client, "POST", booking_path, customer, body, 201, uuid4())
+    assert booked["scheduled_start_at"] == second["starts_at"]
+    assert booked["scheduled_end_at"] == second["ends_at"]
     updated = send(client, "GET", f"{daily}?location_id={location['location_id']}", customer)["days"][1]
     assert updated["available_count"] == 1
     assert updated["slots"][1] == {**second, "status": "occupied"}
@@ -277,7 +284,7 @@ def test_booking_calendar_shows_exact_starts_occupancy_and_location_buffers(bene
     assert reopened["available_count"] == 2
     send(client, "PUT", f"{CALENDAR}/{day}", partner, {"version": 2, **selected_plan(location["service_location_id"], other["service_location_id"])})
     farther = send(client, "GET", f"{daily}?location_id={other['location_id']}", customer)["days"][1]
-    assert [s["starts_at"][11:16] for s in farther["slots"]] == ["11:10"]
+    assert [local_time(s["starts_at"]) for s in farther["slots"]] == ["11:10"]
 
 
 def test_booking_options_merges_places_and_rechecks_partner_availability(benefits):
@@ -304,6 +311,8 @@ def test_booking_options_merges_places_and_rechecks_partner_availability(benefit
     tomorrow = options["days"][1]
     assert tomorrow["date"] == day and tomorrow["available_count"] == 2
     first, second = tomorrow["slots"]
+    assert local_time(first["starts_at"]) == "10:00"
+    assert local_time(second["starts_at"]) == "11:10"
     assert first["available_location_ids"] == [p for p in allowed if p != far]
     assert second["available_location_ids"] == allowed
     candidates = send(client, "GET", f"{base}/youth-partners", customer)["items"]
@@ -348,7 +357,7 @@ def test_cross_location_travel_gap_and_shared_master_across_grants(benefits, mon
 
     def calendar_slots(place, root=base):
         response = send(client, "GET", f"{root}/youth-partners/{partner_id}/booking-calendar?grant_location_id={place['grant_location_id']}", customer)
-        return {slot["starts_at"][11:16]: slot["status"] for slot in response["days"][1]["slots"]}
+        return {local_time(slot["starts_at"]): slot["status"] for slot in response["days"][1]["slots"]}
 
     same, different, long = (calendar_slots(place) for place in (first, second, longer))
     assert same["10:15"] == same["11:45"] == "available"
@@ -356,7 +365,7 @@ def test_cross_location_travel_gap_and_shared_master_across_grants(benefits, mon
     assert different["09:46"] == different["12:14"] == "occupied"
     assert long["12:24"] == "occupied" and long["12:25"] == "available"
     options = send(client, "GET", f"{base}/youth-partners/{partner_id}/booking-options", customer)
-    by_time = {slot["starts_at"][11:16]: slot["available_grant_location_ids"] for slot in options["days"][1]["slots"]}
+    by_time = {local_time(slot["starts_at"]): slot["available_grant_location_ids"] for slot in options["days"][1]["slots"]}
     assert by_time["11:45"] == [first["grant_location_id"]]
     assert by_time["12:15"] == [first["grant_location_id"], second["grant_location_id"]]
     for minutes in ("09:46", "12:14"):
@@ -641,7 +650,8 @@ def test_booking_calendar_groups_published_starts_in_location_time_zone(benefits
     url = f"{USER}/benefit-balances/{balance}/youth-partners/{partner_id}/booking-calendar?location_id={location['location_id']}"
     result = send(client, "GET", url, customer)["days"][2]
     assert result["date"] == (start.date() + timedelta(days=1)).isoformat()
-    assert result["slots"][0]["starts_at"][11:16] == "05:40"
+    assert local_time(result["slots"][0]["starts_at"]) == "05:40"
+    assert result["slots"][0]["starts_at"] == f"{day}T21:40:00Z"
     send(
         client,
         "PUT",
@@ -723,7 +733,8 @@ def test_recipient_overlap_is_blocked_across_partners_and_balances(benefits):
         f"{root}/youth-partners/{second}/booking-calendar?location_id={new_place}",
         customer,
     )
-    conflicting = next(s for s in schedule["days"][1]["slots"] if s["starts_at"] == starts_at)
+    utc_start = datetime.fromisoformat(starts_at).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    conflicting = next(s for s in schedule["days"][1]["slots"] if s["starts_at"] == utc_start)
     assert (
         conflicting["status"] == "unavailable"
         and conflicting["reason"] == "recipient_schedule_conflict"

@@ -1,6 +1,6 @@
 """[新增] 青年伙伴注册、排班、预约及核销契约。"""
 
-from datetime import date, datetime, time
+from datetime import date, time
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,6 +17,7 @@ from pydantic import (
 
 from app.schemas.benefits import BenefitInput, Id, Name, OrderIndex, ShortReason
 from app.schemas.product_experience import ImageUpload
+from app.schemas.time_types import UtcAwareDateTime, UtcDateTime
 
 Label = Annotated[str, StringConstraints(min_length=1, max_length=32)]
 Note = Annotated[str, StringConstraints(min_length=1, max_length=500)]
@@ -80,8 +81,8 @@ class IdentityComplete(PhotoComplete):
 
 
 class Window(BenefitInput):
-    starts_at: AwareDatetime
-    ends_at: AwareDatetime
+    starts_at: UtcAwareDateTime
+    ends_at: UtcAwareDateTime
 
     @model_validator(mode="after")
     def check_order(self):
@@ -335,7 +336,7 @@ class EnterpriseServiceLocationView(BaseModel):
     owner_enabled: bool
     platform_enabled: bool
     supervision_reason: str | None = None
-    supervision_updated_at: datetime | None = None
+    supervision_updated_at: UtcDateTime | None = None
     weekly_opening_hours: dict
     holiday_opening_overrides: dict
     temporary_closures: dict
@@ -409,7 +410,7 @@ class CheckInInput(BenefitInput):
 
 class CheckInCodeView(BaseModel):
     qr_payload: str
-    expires_at: datetime
+    expires_at: UtcDateTime
 
 
 class RatingInput(BenefitInput):
@@ -420,12 +421,12 @@ class RatingInput(BenefitInput):
 class RatingView(BaseModel):
     score: int
     comment: str | None
-    created_at: datetime
+    created_at: UtcDateTime
 
 
 class PartnerPhotoView(BaseModel):
     image_url: str
-    url_expires_at: datetime
+    url_expires_at: UtcDateTime
     width_px: int | None
     height_px: int | None
 
@@ -443,7 +444,7 @@ class PartnerApplicationView(PartnerDisplay):
     id: int = Field(serialization_alias="partner_id")
     photo_asset_id: int | None
     status: PartnerStatus
-    reviewed_at: datetime | None
+    reviewed_at: UtcDateTime | None
     review_notes: str | None
     requested_service_version_ids: list[int]
     requested_area_codes: list[str]
@@ -469,14 +470,14 @@ class PartnerDetailsView(PartnerDisplay):
     is_marked: bool
     can_book: bool = False
     can_consult: bool = False
-    earliest_start_at: datetime | None = None
+    earliest_start_at: UtcDateTime | None = None
     availability_label: Literal["today", "tomorrow", "this_week", "later"] | None = None
 
 
 class PartnerMarkView(BaseModel):
     partner_id: int
     is_available: bool
-    marked_at: datetime
+    marked_at: UtcDateTime
     partner: PartnerDisplay | None
 
 
@@ -487,7 +488,7 @@ class PartnerCardView(PartnerDisplay):
     completed_service_count: int
     average_rating: float | None
     rating_count: int
-    earliest_start_at: datetime | None
+    earliest_start_at: UtcDateTime | None
     availability_label: Literal["today", "tomorrow", "this_week", "later"] | None
 
 
@@ -495,7 +496,7 @@ class UploadAuthorizationView(BaseModel):
     asset_id: int
     upload_url: str
     required_headers: dict[str, str]
-    expires_at: datetime
+    expires_at: UtcDateTime
 
 
 class UploadCompleteView(BaseModel):
@@ -509,7 +510,7 @@ class IdentityCompleteView(UploadCompleteView):
 
 class IdentityLink(BaseModel):
     download_url: str
-    expires_at: datetime
+    expires_at: UtcDateTime
 
 
 class IdentityDocumentsView(BaseModel):

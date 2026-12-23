@@ -1,6 +1,6 @@
 """记忆抽取请求、结果及模型输出。"""
 
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -12,6 +12,8 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
+
+from app.schemas.time_types import UtcDateTime
 
 ElementType = Literal["event", "fact", "life_stage", "other"]
 ElementOrigin = Literal["extracted", "fallback"]
@@ -36,10 +38,10 @@ class ExtractionJobResponse(BaseModel):
     status: Literal["queued", "processing", "succeeded", "failed", "cancelled"]
     attempt_count: int
     max_attempts: int
-    created_at: datetime
-    started_at: datetime | None
-    finished_at: datetime | None
-    next_retry_at: datetime | None
+    created_at: UtcDateTime
+    started_at: UtcDateTime | None
+    finished_at: UtcDateTime | None
+    next_retry_at: UtcDateTime | None
     element_count: int | None
     error_code: str | None
     retry_of_job_id: int | None
@@ -72,7 +74,7 @@ class MemoryElementResponse(BaseModel):
     element_type: ElementType
     origin: ElementOrigin
     summary: str
-    exact_at: datetime | None
+    exact_at: UtcDateTime | None
     time_start: date | None
     time_end: date | None
     time_description: str | None

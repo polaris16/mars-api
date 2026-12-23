@@ -1,9 +1,11 @@
 """[新增] 时间线、节点关系和证据的公开响应。"""
 
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
+
+from app.schemas.time_types import UtcDateTime
 
 NodeId = Annotated[
     str, StringConstraints(pattern=r"^(event|entity|element|mention):[1-9][0-9]{0,18}$")
@@ -38,7 +40,7 @@ class GraphPage(GraphScope):
 class GraphTime(BaseModel):
     start_date: date | None = None
     end_date: date | None = None
-    exact_at: datetime | None = None
+    exact_at: UtcDateTime | None = None
     precision: Literal["instant", "day", "month", "year", "range", "open_range", "unknown"] = "unknown"
     origin: Literal["source", "review_answer", "unknown"] = "unknown"
 

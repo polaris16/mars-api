@@ -1,6 +1,5 @@
 """[新增] 家人点题请求与卡片响应。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -10,6 +9,7 @@ from app.schemas.attachment_upload import AttachmentUploadItem
 from app.schemas.memory import PG_BIGINT_MAX
 from app.schemas.memory_interview import InterviewJobView
 from app.schemas.regional_upload import Region, UploadReceipt
+from app.schemas.time_types import UtcDateTime
 
 Id = Annotated[int, Field(gt=0, le=PG_BIGINT_MAX)]
 # [删除-旧] RecordingStatus = Literal["not_started", "in_progress", "recorded"]
@@ -79,7 +79,7 @@ class PromptMedia(BaseModel):
     type: Literal["image", "video"]
     preview_url: str | None = None
     download_url: str | None = None
-    url_expires_at: datetime | None = None
+    url_expires_at: UtcDateTime | None = None
 
 
 class PromptView(BaseModel):
@@ -90,11 +90,11 @@ class PromptView(BaseModel):
     message: str | None
     status: PromptStatus
     sender: PromptPerson
-    sent_at: datetime | None
+    sent_at: UtcDateTime | None
     media: PromptMedia | None = None
     recording_status: RecordingStatus | None = None
     session_id: int | None = None
-    completed_at: datetime | None = None
+    completed_at: UtcDateTime | None = None
 
 
 class PromptStartView(BaseModel):
@@ -116,8 +116,8 @@ class PromptInterviewView(BaseModel):
 class PromptCompletedView(BaseModel):
     id: int = Field(serialization_alias="family_prompt_id")
     recording_status: Literal["completed"]
-    completed_at: datetime
-    story_share_revoked_at: datetime | None
+    completed_at: UtcDateTime
+    story_share_revoked_at: UtcDateTime | None
     # [新增] 老版本完成响应省略这些字段。
     interview_job_id: int | None = None
     interview_error_code: str | None = None
@@ -130,13 +130,13 @@ class SharedRecordingView(BaseModel):
     transcript: str | None
     audio_url: str
     duration_ms: int | None
-    url_expires_at: datetime
+    url_expires_at: UtcDateTime
 
 
 class PromptStoryView(BaseModel):
     id: int = Field(serialization_alias="family_prompt_id")
     title: str
-    completed_at: datetime
+    completed_at: UtcDateTime
     fragments: list[SharedRecordingView]
 
 

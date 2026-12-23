@@ -1,12 +1,12 @@
 """[新增] 站内会话、消息翻页与已读契约。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 from app.schemas.benefits import BenefitInput, Id
+from app.schemas.time_types import UtcDateTime
 
 
 Seq = Annotated[int, Field(ge=0, le=2**63 - 1)]
@@ -75,7 +75,7 @@ class ChatMessageView(BaseModel):
     type: Literal["text", "partner_card", "wish_achievement_card"]
     sender_user_id: int
     client_message_id: UUID
-    created_at: datetime
+    created_at: UtcDateTime
     text: str | None = None
     partner_card: PartnerCardView | None = None
     wish_achievement_card: WishAchievementCardPreview | None = None
@@ -98,7 +98,7 @@ class ConversationView(BaseModel):
     kind: Literal["friend"]
     peer: ConversationPeer
     last_message: ChatMessageView | None
-    last_message_at: datetime
+    last_message_at: UtcDateTime
     last_read_seq: int
     unread_count: int
     can_send: bool

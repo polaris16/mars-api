@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.time import as_utc as utc
 from app.models import BenefitStaff, Enterprise, EnterpriseMember, User
 from app.schemas.auth import MAINLAND_MOBILE_DIGITS
 
@@ -40,13 +41,6 @@ def forbidden() -> BenefitError:
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def utc(value: datetime) -> datetime:
-    # SQLite 测试库可能去掉时区。PostgreSQL 返回有时区值。
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 def normalize_phone(value: str) -> str:

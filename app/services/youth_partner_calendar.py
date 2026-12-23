@@ -319,12 +319,13 @@ def booking_calendar(ctx, balance_id, partner_id, location_id):
         today = now.astimezone(zone).date()
         days = {today + timedelta(days=i): [] for i in range(HORIZON_DAYS)}
         for slot in classify_slots(ctx.db, partner, location, version, grant, now, balance=balance):
-            starts_at = slot["starts_at"].astimezone(zone)
-            days[starts_at.date()].append(
+            starts_at = utc(slot["starts_at"])
+            # 日期按地点当地时间划分，响应中的绝对时刻保持 UTC。
+            days[starts_at.astimezone(zone).date()].append(
                 {
                     **slot,
                     "starts_at": starts_at,
-                    "ends_at": slot["ends_at"].astimezone(zone),
+                    "ends_at": utc(slot["ends_at"]),
                 }
             )
         return {
@@ -365,17 +366,17 @@ def booking_options(ctx, balance_id, partner_id):
         ):
             start = utc(slot["starts_at"])
             option = options.setdefault(start, {
-                "starts_at": start.astimezone(zone),
-                "ends_at": slot["ends_at"].astimezone(zone),
+                "starts_at": start,
+                "ends_at": utc(slot["ends_at"]),
                 "available_location_ids": [],
                 "available_grant_location_ids": [],
             })
             option["available_location_ids"].extend(location_ids)
             option["available_grant_location_ids"].extend(location_ids)
-        for _, slot in sorted(options.items()):
+        for start, slot in sorted(options.items()):
             slot["available_location_ids"].sort(key=location_order.__getitem__)
             slot["available_grant_location_ids"].sort(key=location_order.__getitem__)
-            days[slot["starts_at"].date()].append(slot)
+            days[start.astimezone(zone).date()].append(slot)
         selectable_ids = {location_id for slot in options.values() for location_id in slot["available_grant_location_ids"]}
         selectable = [location for location in locations if location.id in selectable_ids]
         keys = BenefitKeys() if selectable else None

@@ -1,6 +1,5 @@
 """[新增] 已有记忆片段的附件批量上传契约。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -14,6 +13,7 @@ from pydantic import (
 )
 
 from app.schemas.memory import PG_BIGINT_MAX, PG_INTEGER_MAX, Sha256, UploadCompleteRequest
+from app.schemas.time_types import UtcDateTime
 
 
 class AttachmentUploadItem(BaseModel):
@@ -115,7 +115,7 @@ class AttachmentUploadRequired(BaseModel):
     upload_url: str
     upload_method: Literal["PUT"]
     required_headers: dict[str, str]
-    expires_at: datetime
+    expires_at: UtcDateTime
 
 
 class AttachmentUploadReused(BaseModel):
@@ -140,7 +140,7 @@ class AttachmentUploadDuplicate(BaseModel):
     reason: Literal["existing_attachment", "same_batch", "pending_upload"]
     attachment_id: int | None = None
     representative_client_file_id: UUID | None = None
-    expires_at: datetime | None = None
+    expires_at: UtcDateTime | None = None
 
 
 class AttachmentUploadBatchResponse(BaseModel):

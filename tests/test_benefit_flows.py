@@ -737,10 +737,21 @@ def test_benefit_booking_reschedule_complete_and_failed_reservation(benefits, mo
     balance = claim["cards"][0]["balance_id"]
     create = f"{USER}/benefit-balances/{balance}/service-orders"
     first_key = uuid4()
-    request = {"address": "测试地址", "contact_phone": "13800000002"}
+    local_offset = timezone(timedelta(hours=8))
+    preferred_start = (now + timedelta(hours=1)).astimezone(local_offset)
+    preferred_end = preferred_start + timedelta(minutes=30)
+    request = {
+        "address": "测试地址", "contact_phone": "13800000002",
+        "preferred_start_at": preferred_start.isoformat(),
+        "preferred_end_at": preferred_end.isoformat(),
+    }
     first = send(client, "POST", create, customer, request, 201, first_key)
     assert first["status"] == "requested" and first["remaining_count"] == 1
     assert (first["enterprise_name"], first["benefit_name"]) == ("合作企业", "陪聊")
+    assert first["request_data"]["preferred_start_at"] == (now + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        stored = db.get(BenefitServiceOrder, first["order_id"]).request_data
+        assert datetime.fromisoformat(stored["preferred_start_at"]).utcoffset() == timedelta(0)
     assert send(client, "POST", create, customer, request, key=first_key)["order_id"] == first["order_id"]
     second = send(client, "POST", create, customer, {}, 201, uuid4())
     prefix = f"{FULFILL}/{first['order_id']}"
@@ -757,6 +768,8 @@ def test_benefit_booking_reschedule_complete_and_failed_reservation(benefits, mo
     key = uuid4()
     reserved = send(client, "POST", f"{prefix}/actions", platform, assignment, key=key)
     assert reserved["event"]["reserved_delta"] == 1 and reserved["order"]["remaining_count"] == 0
+    assert reserved["order"]["scheduled_start_at"].endswith("Z")
+    assert reserved["event"]["event_data"]["current"]["scheduled_start_at"].endswith("Z")
     # [新增] 已预约服务优先于缺少预约时间的服务，履约人员仍只看本人的分配。
     user_orders = f"{USER}/benefit-service-orders"
     for path, token in ((user_orders, customer), (FULFILL, platform)):

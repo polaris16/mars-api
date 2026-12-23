@@ -254,6 +254,8 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
     assert [notice["type"] for notice in notices] == ["service_booking_created"]
     assert notices[0]["payload"]["service_order_id"] == order_id
     assert notices[0]["payload"]["booking_request_id"] == created["booking_request_id"]
+    assert notices[0]["payload"]["scheduled_start_at"] == created["scheduled_start_at"]
+    assert notices[0]["payload"]["confirm_by"] == created["confirm_by"]
     assert booking_note not in dumps(notices, ensure_ascii=False)
     assert send(client, "GET", f"{USER}/notifications", customer)["total"] == 0
     read = f"{FULFILL}/{order_id}"

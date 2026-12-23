@@ -1,11 +1,11 @@
 """[新增] AI 访谈的作答、续录和任务契约。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.schemas.memory import PG_BIGINT_MAX
+from app.schemas.time_types import UtcDateTime
 
 InterviewStatus = Literal["pending", "in_progress", "answered", "skipped", "superseded"]
 FragmentId = Annotated[int, Field(strict=True, gt=0, le=PG_BIGINT_MAX)]
@@ -69,8 +69,8 @@ class InterviewQuestionView(BaseModel):
     answer_summary: str | None
     summary_status: str
     summary_job_id: int | None
-    created_at: datetime
-    answered_at: datetime | None
+    created_at: UtcDateTime
+    answered_at: UtcDateTime | None
 
 
 class InterviewReferenceView(BaseModel):

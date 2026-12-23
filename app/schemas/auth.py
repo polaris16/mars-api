@@ -1,9 +1,10 @@
 """认证接口请求与响应模型。"""
 
-from datetime import datetime
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from app.schemas.time_types import UtcDateTime
 
 # [新增] App 当前仅支持中国大陆手机号登录，后端按同一规则校验。
 MAINLAND_MOBILE_DIGITS = r"1[3-9][0-9]{9}"
@@ -41,7 +42,7 @@ class SendCodeRequest(BaseModel):
 class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
-    expires_at: datetime
+    expires_at: UtcDateTime
     is_new_user: bool
     onboarding_completed: bool
     user: LoginUserResponse

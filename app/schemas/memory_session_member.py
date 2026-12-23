@@ -1,9 +1,10 @@
 """记忆会话成员授权的请求和响应。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+
+from app.schemas.time_types import UtcDateTime
 
 MemberRole = Literal["viewer", "contributor", "editor", "delegate"]
 # 会话成员可按授权时间排序。
@@ -36,9 +37,9 @@ class MemberResponse(BaseModel):
     status: Literal["active", "revoked", "expired"]
     is_effective: bool = False
     granted_by_user_id: int
-    granted_at: datetime
-    valid_until: datetime | None
-    revoked_at: datetime | None
+    granted_at: UtcDateTime
+    valid_until: UtcDateTime | None
+    revoked_at: UtcDateTime | None
     revocation_reason: str | None
 
 

@@ -213,9 +213,9 @@ class BenefitOrderService:
                 else None,
                 private_data_key_version=version if private else None,
                 request_data={
-                    key: values[key]
+                    key: utc(getattr(body, key)).isoformat()
                     for key in ("preferred_start_at", "preferred_end_at")
-                    if values[key] is not None
+                    if getattr(body, key) is not None
                 },
             )
             ctx.db.add(row)
@@ -498,8 +498,8 @@ class BenefitOrderService:
     def schedule_data(row):
         return {
             "assignee_user_id": row.assignee_user_id,
-            "scheduled_start_at": row.scheduled_start_at.isoformat()
+            "scheduled_start_at": utc(row.scheduled_start_at).isoformat()
             if row.scheduled_start_at
             else None,
-            "scheduled_end_at": row.scheduled_end_at.isoformat() if row.scheduled_end_at else None,
+            "scheduled_end_at": utc(row.scheduled_end_at).isoformat() if row.scheduled_end_at else None,
         }

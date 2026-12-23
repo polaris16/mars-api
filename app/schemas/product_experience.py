@@ -1,11 +1,11 @@
 """[新增] 产品目录、图片直传、体验轮次和分享的接口契约。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, JsonValue, StringConstraints, model_validator
 
 from app.schemas.benefits import BenefitInput, Code, Id, Name, OrderIndex
+from app.schemas.time_types import UtcDateTime
 
 Mode = Literal["try_on", "scene_composite"]
 Angle = Literal["unspecified", "front", "side", "back", "detail"]
@@ -135,7 +135,7 @@ class CategoriesView(BaseModel):
 
 class ImageLink(BaseModel):
     image_url: str
-    url_expires_at: datetime
+    url_expires_at: UtcDateTime
     width_px: int
     height_px: int
 
@@ -179,14 +179,14 @@ class ImageAuthorization(BaseModel):
     asset_id: int
     upload_url: str
     required_headers: dict[str, str]
-    url_expires_at: datetime
+    url_expires_at: UtcDateTime
 
 
 class PhotoAuthorization(BaseModel):
     photo_id: int
     upload_url: str
     required_headers: dict[str, str]
-    url_expires_at: datetime
+    url_expires_at: UtcDateTime
 
 
 class ImageConfirmed(ImageLink):
@@ -207,8 +207,8 @@ class PreviewCard(BaseModel):
     preview_id: int
     status: PreviewStatus
     preview_url: str | None = None
-    url_expires_at: datetime | None = None
-    output_available_until: datetime | None = None
+    url_expires_at: UtcDateTime | None = None
+    output_available_until: UtcDateTime | None = None
     width_px: int | None = None
     height_px: int | None = None
     error_code: str | None = None

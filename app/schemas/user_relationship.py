@@ -1,12 +1,12 @@
 """Requests and responses for registered-user relationships."""
 
-from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.list_sort import NameSort
+from app.schemas.time_types import UtcDateTime
 
 RelationshipType = Literal["family", "agent", "caregiver", "other", "contact"]
 # 省略排序时保留各列表的既有顺序。
@@ -46,11 +46,11 @@ class RelationshipRecordResponse(BaseModel):
     relationship_label: str | None
     status: str
     initiated_by_user_id: int
-    accepted_at: datetime | None
-    invitation_expires_at: datetime | None
-    valid_from: datetime | None
-    valid_until: datetime | None
-    revoked_at: datetime | None
+    accepted_at: UtcDateTime | None
+    invitation_expires_at: UtcDateTime | None
+    valid_from: UtcDateTime | None
+    valid_until: UtcDateTime | None
+    revoked_at: UtcDateTime | None
 
 
 class RelationshipListResponse(BaseModel):
@@ -72,7 +72,7 @@ ContactCode = Annotated[
 
 class ContactCodeResponse(BaseModel):
     code: ContactCode
-    expires_at: datetime
+    expires_at: UtcDateTime
 
 
 class ContactRequest(BaseModel):
@@ -142,8 +142,8 @@ class ContactRequestItem(BaseModel):
     contact_user: ContactProfile
     message: str | None
     status: ContactRequestStatus
-    created_at: datetime
-    resolved_at: datetime | None
+    created_at: UtcDateTime
+    resolved_at: UtcDateTime | None
 
 
 class ContactRequestListResponse(BaseModel):

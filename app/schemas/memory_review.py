@@ -1,11 +1,11 @@
 """[新增] 所有者核对问题、提交回答及跟踪复验任务。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.memory_extraction import Id
+from app.schemas.time_types import UtcDateTime
 
 QuestionStatus = Literal["pending", "answered", "skipped", "superseded"]
 ReviewAction = Literal["confirm", "correct", "cannot_remember", "skip"]
@@ -110,7 +110,7 @@ class ValidationJobResponse(BaseModel):
     retry_of_job_id: int | None
     target_element_id: int | None
     error_code: str | None
-    created_at: datetime
-    started_at: datetime | None
-    finished_at: datetime | None
+    created_at: UtcDateTime
+    started_at: UtcDateTime | None
+    finished_at: UtcDateTime | None
     result_payload: dict[str, int]

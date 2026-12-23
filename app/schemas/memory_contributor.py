@@ -1,9 +1,10 @@
 """记忆会话素材提供者的登记和同意状态。"""
 
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.time_types import UtcDateTime
 
 # 提供者可按登记 ID 排序。
 ContributorSort = Literal["default", "id_asc", "id_desc"]
@@ -33,7 +34,7 @@ class ContributorResponse(BaseModel):
     display_name: str
     identity_status: Literal["unverified", "verified"]
     consent_status: Literal["pending", "accepted", "withdrawn"]
-    consented_at: datetime | None
+    consented_at: UtcDateTime | None
     is_eligible: bool = False
 
 

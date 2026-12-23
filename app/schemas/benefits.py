@@ -1,6 +1,5 @@
 """[新增] 企业权益、领取和预约的接口请求。"""
 
-from datetime import datetime
 from typing import Annotated, Generic, Literal, TypeVar
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -11,12 +10,14 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_serializer,
     field_validator,
     model_validator,
 )
 
 from app.core.display_icons import resolve_display_icon
 from app.schemas.auth import MAINLAND_MOBILE_DIGITS
+from app.schemas.time_types import UtcDateTime, utc_json_fields
 
 Id = Annotated[int, Field(gt=0, le=2**63 - 1)]
 PositiveCount = Annotated[int, Field(gt=0, le=2**31 - 1)]
@@ -340,7 +341,7 @@ class BenefitServiceVersionView(BaseModel):
     offline_duration_minutes: int | None
     appointment_handler: str | None
     status: str
-    published_at: datetime | None
+    published_at: UtcDateTime | None
 
 
 class BenefitServiceView(BaseModel):
@@ -366,7 +367,7 @@ class BenefitPackageView(BaseModel):
     description: str | None
     icon_url: str | None
     status: str
-    published_at: datetime | None
+    published_at: UtcDateTime | None
     items: list[BenefitPackageItemView]
 
 
@@ -378,12 +379,12 @@ class BenefitPurchaseView(BaseModel):
     purchased_units: int
     currency: str
     status: str
-    activated_at: datetime | None
-    closed_at: datetime | None
-    issue_until: datetime
-    claim_until: datetime
-    service_valid_from: datetime
-    service_valid_until: datetime
+    activated_at: UtcDateTime | None
+    closed_at: UtcDateTime | None
+    issue_until: UtcDateTime
+    claim_until: UtcDateTime
+    service_valid_from: UtcDateTime
+    service_valid_until: UtcDateTime
     display_timezone: str
     available_units: int
     pending_units: int
@@ -391,7 +392,7 @@ class BenefitPurchaseView(BaseModel):
 
 
 class BenefitPurchasePrivateView(BenefitPurchaseView):
-    paid_at: datetime | None
+    paid_at: UtcDateTime | None
     paid_amount_minor: int
     purchase_contract_ref: str | None
 
@@ -420,7 +421,7 @@ class BenefitGrantStatusView(BaseModel):
 
 class BenefitIssuedGrantView(BenefitGrantStatusView):
     phone_mask: str
-    claim_expires_at: datetime
+    claim_expires_at: UtcDateTime
 
 
 class BenefitVersionDocumentView(BaseModel):
@@ -443,8 +444,8 @@ class BenefitCardView(BaseModel):
     online_duration_minutes: int | None = None
     offline_duration_minutes: int | None = None
     appointment_handler: str | None = None
-    valid_from: datetime
-    valid_until: datetime
+    valid_from: UtcDateTime
+    valid_until: UtcDateTime
     display_timezone: str
     granted_count: int
     reserved_count: int
@@ -466,9 +467,9 @@ class BenefitGrantView(BaseModel):
     plan_name: str
     package_id: int
     enterprise: EnterpriseSummary
-    claimed_at: datetime
-    valid_from: datetime
-    valid_until: datetime
+    claimed_at: UtcDateTime
+    valid_from: UtcDateTime
+    valid_until: UtcDateTime
     display_timezone: str
     contacts: list[BenefitContactView]
     cards: list[BenefitGrantCardView]
@@ -505,7 +506,7 @@ class BenefitInvitationView(BaseModel):
     grant_id: int
     enterprise: EnterpriseSummary
     plan_name: str
-    claim_expires_at: datetime
+    claim_expires_at: UtcDateTime
     items: list[BenefitInvitationItem]
 
 
@@ -513,7 +514,7 @@ class BenefitIssuedItem(BaseModel):
     grant_id: int
     code: str | None
     status: GrantStatus
-    claim_expires_at: datetime
+    claim_expires_at: UtcDateTime
 
 
 class BenefitIssueView(BaseModel):
@@ -531,22 +532,22 @@ class BenefitOrderView(BaseModel):
     version: int
     memory_session_id: int | None
     assignee_user_id: int | None
-    scheduled_start_at: datetime | None
-    scheduled_end_at: datetime | None
-    reserved_at: datetime | None
-    started_at: datetime | None
-    finished_at: datetime | None
+    scheduled_start_at: UtcDateTime | None
+    scheduled_end_at: UtcDateTime | None
+    reserved_at: UtcDateTime | None
+    started_at: UtcDateTime | None
+    finished_at: UtcDateTime | None
     result_ref: str | None
     terminal_reason: str | None
-    created_at: datetime
+    created_at: UtcDateTime
     request_data: dict
     remaining_count: int
     contact: dict[str, str] | None = None
     booking_status: str | None = None
     booking: str | None = None
-    confirm_by: datetime | None = None
-    confirmed_at: datetime | None = None
-    checked_in_at: datetime | None = None
+    confirm_by: UtcDateTime | None = None
+    confirmed_at: UtcDateTime | None = None
+    checked_in_at: UtcDateTime | None = None
     service_duration_seconds: int | None = None
     location: dict | None = None
     reason_text: str | None = None
@@ -554,6 +555,19 @@ class BenefitOrderView(BaseModel):
     rating: dict | None = None
     reserved_count: int | None = None
     used_count: int | None = None
+
+    @field_serializer("request_data", when_used="json")
+    def serialize_request_data(self, value: dict) -> dict:
+        result = utc_json_fields(value, "preferred_start_at", "preferred_end_at")
+        if isinstance(result.get("location_change"), dict):
+            result["location_change"] = utc_json_fields(
+                result["location_change"], "previous_starts_at", "previous_ends_at", "changed_at"
+            )
+        return result
+
+    @field_serializer("rating", when_used="json")
+    def serialize_rating(self, value: dict | None) -> dict | None:
+        return utc_json_fields(value, "created_at") if value is not None else None
 
 
 class BenefitEventView(BaseModel):
@@ -565,6 +579,16 @@ class BenefitEventView(BaseModel):
     reserved_delta: int
     used_delta: int
     event_data: dict
+
+    @field_serializer("event_data", when_used="json")
+    def serialize_event_data(self, value: dict) -> dict:
+        result = utc_json_fields(
+            value, "scheduled_start_at", "scheduled_end_at", "previous_starts_at", "previous_ends_at"
+        )
+        for key in ("previous", "current"):
+            if isinstance(result.get(key), dict):
+                result[key] = utc_json_fields(result[key], "scheduled_start_at", "scheduled_end_at")
+        return result
 
 
 class BenefitActionView(BaseModel):

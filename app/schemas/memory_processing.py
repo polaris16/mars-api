@@ -1,12 +1,12 @@
 """[新增] 记忆整理、来源定位和实体候选的请求模型。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_serializer, model_validator
 
 from app.schemas.memory_extraction import Id, MemoryElementResponse, MemoryEntityReference
+from app.schemas.time_types import UtcDateTime
 
 MAX_SOURCE_CHARS = 500_000
 MAX_DRAFT_PARAGRAPHS = 300
@@ -152,9 +152,9 @@ class StageStatus(BaseModel):
         "queued", "processing", "succeeded", "failed", "cancelled", "not_started", "skipped", "blocked"
     ]
     job_id: int | None = None
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
-    next_retry_at: datetime | None = None
+    started_at: UtcDateTime | None = None
+    finished_at: UtcDateTime | None = None
+    next_retry_at: UtcDateTime | None = None
     error_code: str | None = None
     reason_code: str | None = None
 
@@ -178,7 +178,7 @@ class ProcessingResponse(BaseModel):
     source_revision_id: int | None
     source_kind: Literal["content_text", "text_file", "app_asr", "server_asr"] | None = None
     draft_version_id: int | None
-    upload_processed_at: datetime | None
+    upload_processed_at: UtcDateTime | None
     asr: StageStatus
     organization: StageStatus
     extraction: ExtractionStageStatus
@@ -202,7 +202,7 @@ class DraftVersionSummary(BaseModel):
     source_revision_id: int
     base_version_id: int | None
     origin: Literal["model", "owner"]
-    created_at: datetime
+    created_at: UtcDateTime
 
 
 class DraftParagraphResponse(BaseModel):

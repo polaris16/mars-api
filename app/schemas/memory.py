@@ -1,6 +1,5 @@
 """记忆会话、片段、OSS 媒体和附件接口模型。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -17,6 +16,7 @@ from pydantic import (
 
 from app.schemas.memory_extraction import ExtractionJobResponse
 from app.schemas.memory_processing import NarrationInput, TranscriptSegment
+from app.schemas.time_types import UtcDateTime
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[A-Fa-f0-9]{64}$")]
 PG_INTEGER_MAX = (1 << 31) - 1
@@ -88,10 +88,10 @@ class SessionSummary(BaseModel):
     is_favorite: bool
     visibility: MemoryVisibility | None = None
     # [UPDATED] Accept the persisted model name and the API response name while serializing consistently.
-    last_recorded_at: datetime | None = Field(
+    last_recorded_at: UtcDateTime | None = Field(
         validation_alias=AliasChoices("last_recorded_at", "last_material_at")
     )
-    created_at: datetime
+    created_at: UtcDateTime
     fragment_count: int = 0
     attachment_count: int = 0
     duration_ms: int = 0
@@ -159,7 +159,7 @@ class UploadAuthorizationResponse(BaseModel):
     upload_method: Literal["PUT"] | None = None
     upload_url: str | None = None
     required_headers: dict[str, str] = Field(default_factory=dict)
-    expires_at: datetime | None = None
+    expires_at: UtcDateTime | None = None
 
 
 class UploadCompleteRequest(BaseModel):
@@ -178,9 +178,9 @@ class MediaAssetResponse(BaseModel):
     duration_ms: int | None
     sample_rate_hz: int | None
     upload_status: str
-    created_at: datetime
+    created_at: UtcDateTime
     download_url: str | None = None
-    url_expires_at: datetime | None = None
+    url_expires_at: UtcDateTime | None = None
 
 
 class MediaAssetPage(PageResponse):
@@ -305,7 +305,7 @@ class AttachmentResponse(BaseModel):
     asset: MediaAssetResponse
     caption: str | None
     sort_order: int
-    created_at: datetime
+    created_at: UtcDateTime
 
 
 class FragmentResponse(BaseModel):
@@ -320,7 +320,7 @@ class FragmentResponse(BaseModel):
     content_text: str | None = None
     transcript_raw: str | None
     transcript_edited: str | None
-    recorded_at: datetime
+    recorded_at: UtcDateTime
     attachments: list[AttachmentResponse] = Field(default_factory=list)
 
 

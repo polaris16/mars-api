@@ -1,12 +1,13 @@
 """[新增] 青年伙伴每日发布、模板复制和客户预约日历。"""
 
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.schemas.benefits import BenefitInput
 from app.schemas.youth_partners import LocationIds, ServiceLocationView, zone_for
+from app.schemas.time_types import UtcDateTime
 
 TemplateKind = Literal["workday", "restday"]
 CalendarStatus = Literal["unset", "legacy", "published", "closed"]
@@ -101,7 +102,7 @@ class TemplateView(BaseModel):
     is_configured: bool
     windows: list[LocalWindow]
     booking_start_times: list[StartTime]
-    updated_at: datetime | None
+    updated_at: UtcDateTime | None
 
 
 class TemplatesView(BaseModel):
@@ -109,8 +110,8 @@ class TemplatesView(BaseModel):
 
 
 class AbsoluteWindow(BaseModel):
-    starts_at: datetime
-    ends_at: datetime
+    starts_at: UtcDateTime
+    ends_at: UtcDateTime
 
 
 class PublishedDateView(BaseModel):

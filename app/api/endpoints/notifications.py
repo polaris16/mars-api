@@ -1,10 +1,9 @@
 """Authenticated in-app notification inbox."""
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, field_serializer
 from sqlalchemy import select
 
 from app.api.dependencies import PaginateOnly
@@ -12,6 +11,7 @@ from app.api.endpoints.benefits import BenefitRoute, Context
 from app.models import UserNotification
 from app.schemas.benefits import BenefitPage
 from app.services.benefit_common import missing, now_utc, paginate as paginate_rows, stamp
+from app.schemas.time_types import UtcDateTime, utc_json_fields
 
 
 router = APIRouter(
@@ -27,13 +27,19 @@ class NotificationView(BaseModel):
     title: str
     body: str
     payload: dict
-    created_at: datetime
-    read_at: datetime | None
+    created_at: UtcDateTime
+    read_at: UtcDateTime | None
+
+    @field_serializer("payload", when_used="json")
+    def serialize_payload(self, value: dict) -> dict:
+        return utc_json_fields(
+            value, "scheduled_start_at", "scheduled_end_at", "confirm_by", "previous_starts_at", "previous_ends_at"
+        )
 
 
 class NotificationReadView(BaseModel):
     notification_id: int
-    read_at: datetime
+    read_at: UtcDateTime
 
 
 @router.get("", response_model=BenefitPage[NotificationView])

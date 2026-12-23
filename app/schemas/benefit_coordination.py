@@ -1,12 +1,12 @@
 """运营协调工单的接口契约。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.schemas.benefits import BenefitInput, Id
 from app.schemas.benefit_booking_requests import BookingAttemptView
+from app.schemas.time_types import UtcDateTime
 
 
 CaseStatus = Literal["open", "in_progress", "resolved"]
@@ -48,7 +48,7 @@ class CoordinationEventView(BaseModel):
     service_order_id: int | None
     resolution: CaseResolution | None
     note: str | None
-    created_at: datetime
+    created_at: UtcDateTime
 
 
 class CoordinationContactView(BaseModel):
@@ -65,20 +65,20 @@ class CoordinationCaseView(BaseModel):
     partner_user_id: int | None
     reason_code: str | None
     reason_text: str | None
-    previous_starts_at: datetime | None
-    previous_ends_at: datetime | None
+    previous_starts_at: UtcDateTime | None
+    previous_ends_at: UtcDateTime | None
     service_location_id: int | None
     status: CaseStatus
     version: int
     assignee_user_id: int | None
     replacement_order_id: int | None
     replacement_status: str | None
-    replacement_confirmed_at: datetime | None
+    replacement_confirmed_at: UtcDateTime | None
     resolution: CaseResolution | None
     resolution_note: str | None
-    resolved_at: datetime | None
-    created_at: datetime
-    updated_at: datetime
+    resolved_at: UtcDateTime | None
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
     events: list[CoordinationEventView] | None = None
     attempts: list[BookingAttemptView] | None = None
     requester_contact: CoordinationContactView | None = None
@@ -89,11 +89,11 @@ class CoordinationNotificationView(BaseModel):
     notification_id: int
     user_id: int
     type: str
-    created_at: datetime
-    read_at: datetime | None
+    created_at: UtcDateTime
+    read_at: UtcDateTime | None
     push_status: str
     push_attempt_count: int
-    push_sent_at: datetime | None
+    push_sent_at: UtcDateTime | None
     push_error: str | None
 
 
@@ -108,7 +108,7 @@ class OrderCoordinationView(BaseModel):
     service_order_id: int
     status: CaseStatus
     resolution: CaseResolution | None
-    resolved_at: datetime | None
+    resolved_at: UtcDateTime | None
     replacement_order_id: int | None
     replacement_status: str | None
-    replacement_confirmed_at: datetime | None
+    replacement_confirmed_at: UtcDateTime | None

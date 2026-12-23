@@ -1,6 +1,5 @@
 """[新增] 多地域故事直传请求与响应。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -20,6 +19,7 @@ from app.schemas.attachment_upload import (
 )
 from app.schemas.memory import PG_BIGINT_MAX, Sha256, UploadCompleteRequest
 from app.schemas.memory_processing import NarrationInput, TranscriptSegment
+from app.schemas.time_types import UtcDateTime
 
 Region = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,49}$")]
 
@@ -88,7 +88,7 @@ class StsUpload(BaseModel):
     access_key_id: str = Field(alias="AccessKeyId")
     access_key_secret: str = Field(alias="AccessKeySecret")
     security_token: str = Field(alias="SecurityToken")
-    expiration: datetime = Field(alias="Expiration")
+    expiration: UtcDateTime = Field(alias="Expiration")
     required_headers: dict[str, str]
 
 
@@ -100,7 +100,7 @@ class RegionalUploadRequired(BaseModel):
     region: str
     bucket: str
     object_key: str
-    expires_at: datetime
+    expires_at: UtcDateTime
     authorization: Annotated[SignedPut | StsUpload, Field(discriminator="type")]
 
 

@@ -1,6 +1,5 @@
 """[新增] 心愿、接收标记和照片成果卡接口数据。"""
 
-from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -9,6 +8,7 @@ from pydantic import BaseModel, Field, StrictBool, model_validator
 from app.schemas.benefits import BenefitInput, Id
 from app.schemas.memory import Sha256
 from app.schemas.regional_upload import Region, UploadReceipt
+from app.schemas.time_types import UtcDateTime
 
 WishStatus = Literal["pending", "valid", "invalid", "fulfilled"]
 WishSort = Literal["default", "recent_desc", "id_desc"]
@@ -34,7 +34,7 @@ class WishSettingInput(BenefitInput):
 class WishSettingView(BaseModel):
     contact_user_id: int
     enabled: bool
-    created_at: datetime | None = None
+    created_at: UtcDateTime | None = None
 
 
 class WishFeedbackInput(BenefitInput):
@@ -47,7 +47,7 @@ class WishFulfillInput(BenefitInput):
 
 class WishFulfilledView(BaseModel):
     status: Literal["fulfilled"] = "fulfilled"
-    fulfilled_at: datetime
+    fulfilled_at: UtcDateTime
     achievement_id: int | None = None
 
 
@@ -63,11 +63,11 @@ class WishCardView(BaseModel):
     summary: str | None
     strength: int
     expression_count: int
-    last_expressed_at: datetime | None
+    last_expressed_at: UtcDateTime | None
     status: Literal["active", "archived", "pending", "valid", "invalid", "fulfilled"]
     owner: WishActorView | None = None
     review_outdated: bool = False
-    fulfilled_at: datetime | None = None
+    fulfilled_at: UtcDateTime | None = None
     note: str | None = None
     fulfilled_by_user_id: int | None = None
 
@@ -85,8 +85,8 @@ class WishEvidenceView(BaseModel):
     audio_ranges: list[dict]
     expression_weight: int
     confidence: float
-    expressed_at: datetime
-    recognized_at: datetime
+    expressed_at: UtcDateTime
+    recognized_at: UtcDateTime
     is_private: bool
 
 
@@ -131,7 +131,7 @@ class WishPhotosPublish(BenefitInput):
 class WishPhotoView(BaseModel):
     position: int
     download_url: str | None
-    url_expires_at: datetime | None
+    url_expires_at: UtcDateTime | None
 
 
 class AchievementView(BaseModel):
@@ -140,8 +140,8 @@ class AchievementView(BaseModel):
     title: str
     body: str
     status: Literal["draft", "published"]
-    created_at: datetime
-    published_at: datetime | None
+    created_at: UtcDateTime
+    published_at: UtcDateTime | None
     milestone_count: int | None = None
     share_id: int | None = None
     photos: list[WishPhotoView] = Field(default_factory=list)

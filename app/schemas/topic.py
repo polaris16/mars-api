@@ -1,6 +1,5 @@
 """推荐话题接口的响应模型。"""
 
-from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -12,6 +11,7 @@ from app.schemas.memory_processing import NarrationInput
 from app.schemas.regional_upload import (
     Region, RegionalSourceComplete, RegionalSourceResponse, RegionalSourceUpload, UploadReceipt,
 )
+from app.schemas.time_types import UtcDateTime
 
 TopicMode = Literal["recommended", "catalog", "home"]
 TopicSource = Literal["all", "system", "family_prompt", "ai_follow_up"]
@@ -35,9 +35,9 @@ class TopicCardResponse(BaseModel):
     # [删除-旧] thumbnail_url: str | None = None
     # [删除-旧] thumbnail_url_expires_at: datetime | None = None
     media_url: str | None = None
-    media_url_expires_at: datetime | None = None
+    media_url_expires_at: UtcDateTime | None = None
     preview_url: str | None = None
-    preview_url_expires_at: datetime | None = None
+    preview_url_expires_at: UtcDateTime | None = None
     summary: str
     prompt: str
     category: str
@@ -53,7 +53,7 @@ class TopicCardResponse(BaseModel):
 # [新增] 当前用户对一个具体话题的标记。
 class TopicNotInterestedResponse(BaseModel):
     topic_id: int
-    not_interested_at: datetime | None
+    not_interested_at: UtcDateTime | None
 
 
 class TopicRecommendationResponse(BaseModel):
@@ -68,14 +68,14 @@ class TopicRecommendationResponse(BaseModel):
 class TopicHomeMedia(BaseModel):
     media_type: Literal["image", "video"]
     url: str | None
-    url_expires_at: datetime | None
+    url_expires_at: UtcDateTime | None
     preview_url: str | None
-    preview_url_expires_at: datetime | None
+    preview_url_expires_at: UtcDateTime | None
 
 
 class TopicHomeCard(TopicCardResponse):
     home_group: Literal["recorded", "pending", "interest", "popular"]
-    last_recorded_at: datetime | None
+    last_recorded_at: UtcDateTime | None
     from_user_id: int | None
     from_user_name: str | None
     topic_status: str | None
@@ -92,7 +92,7 @@ class TopicMediaView(BaseModel):
     media_type: Literal["image", "video", "audio"]
     content_type: str
     url: str
-    url_expires_at: datetime
+    url_expires_at: UtcDateTime
     duration_ms: int | None = None
     width_px: int | None = None
     height_px: int | None = None
