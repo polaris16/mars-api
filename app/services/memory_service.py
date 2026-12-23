@@ -3,9 +3,12 @@
 # [删除-旧] import hmac
 import json
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from sqlalchemy import and_, case, func, or_, select, update
@@ -609,7 +612,17 @@ class MemoryService:
         is_favorite: bool | None,
         *,
         session_kind: MemorySessionKind | None = None,
+        group_by: Literal["year", "month"] | None = None,
+        year: int | None = None,
+        month: int | None = None,
+        time_zone: str = "Asia/Shanghai",
     ) -> dict:
+        if month is not None and year is None:
+            raise HTTPException(status_code=422, detail="按月筛选时必须指定年份")
+        try:
+            zone = ZoneInfo(time_zone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="无效的 IANA 时区") from exc
         user_id = user.id
         filters = [
             MemorySession.is_del.is_(False),
@@ -662,6 +675,23 @@ class MemoryService:
             # [删除-旧] else func.coalesce(MemorySession.last_material_at, MemorySession.created_at)
             else func.coalesce(visible_last, MemorySession.created_at)
         )
+        # 按与历史排序相同的时间字段筛选；本地自然月的边界转换为 UTC，便于数据库裁剪候选集。
+        if year is not None:
+            first_month = month or 1
+            start = datetime(year, first_month, 1, tzinfo=zone)
+            if month is None or first_month == 12:
+                next_year, next_month = year + 1, 1
+            else:
+                next_year, next_month = year, first_month + 1
+            try:
+                filters.append(sort_column >= start.astimezone(timezone.utc))
+            except OverflowError:
+                # 公元 1 年的当地零点可能早于可表达的 UTC 起点。
+                if year != 1:
+                    raise
+            if next_year <= 9999:
+                end = datetime(next_year, next_month, 1, tzinfo=zone)
+                filters.append(sort_column < end.astimezone(timezone.utc))
         ordering = sort_column.desc() if order == "desc" else sort_column.asc()
         candidates = session.execute(
             # [删除-旧] select(MemorySession, MemorySessionMember)
@@ -692,6 +722,31 @@ class MemoryService:
         ]
         total = len(rows)
         start = (page - 1) * page_size
+        if group_by is not None:
+            # 先完成与明细相同的权限过滤，再按本地日期聚合；分组无需读取片段统计、附件或摘要。
+            counts = Counter()
+            for row, last_recorded_at in rows:
+                recorded_at = (
+                    row.created_at if sort == "created_at" else last_recorded_at or row.created_at
+                )
+                if recorded_at.tzinfo is None:
+                    recorded_at = recorded_at.replace(tzinfo=timezone.utc)
+                local = recorded_at.astimezone(zone)
+                counts[(local.year, local.month if group_by == "month" else None)] += 1
+            groups = []
+            for group_year, group_month in sorted(counts, reverse=order == "desc"):
+                group = {"year": group_year, "session_count": counts[(group_year, group_month)]}
+                if group_month is not None:
+                    group["month"] = group_month
+                groups.append(group)
+            return {
+                "group_by": group_by,
+                "items": groups[start : start + page_size],
+                "page": page,
+                "page_size": page_size,
+                "total": len(groups),
+                "session_total": total,
+            }
         page_rows = rows[start : start + page_size]
         if not page_rows:
             return {"items": [], "page": page, "page_size": page_size, "total": total}

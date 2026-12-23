@@ -102,6 +102,21 @@ class SessionPage(PageResponse):
     items: list[SessionSummary]
 
 
+class SessionYearGroup(BaseModel):
+    year: int
+    session_count: int
+
+
+class SessionMonthGroup(SessionYearGroup):
+    month: int
+
+
+class SessionTimeGroupPage(PageResponse):
+    group_by: Literal["year", "month"]
+    items: list[SessionMonthGroup | SessionYearGroup]
+    session_total: int = Field(description="当前筛选范围内的会话总数")
+
+
 class UploadAuthorizationRequest(BaseModel):
     purpose: Literal["recording", "source", "attachment"]
     media_type: Literal["audio", "image", "video", "text"]

@@ -50,6 +50,7 @@ from app.schemas.memory import (
     SessionPatch,
     SessionSort,
     SessionSummary,
+    SessionTimeGroupPage,
     UploadAuthorizationRequest,
     UploadAuthorizationResponse,
     UploadCompleteRequest,
@@ -101,7 +102,11 @@ def create_session(
     return service.create_session(db, user, body)
 
 
-@router.get("/recording-sessions", response_model=SessionPage, summary="分页查询录音会话")
+@router.get(
+    "/recording-sessions",
+    response_model=SessionPage | SessionTimeGroupPage,
+    summary="分页查询录音会话及时间分组",
+)
 def list_sessions(
     user: CurrentUser,
     db: Annotated[Session, Depends(get_db)],
@@ -113,9 +118,18 @@ def list_sessions(
     is_favorite: bool | None = None,
     paginate: PaginateOnly = True,
     session_kind: MemorySessionKind | None = None,
+    group_by: Annotated[
+        Literal["year", "month"] | None, Query(description="按年或年月统计可见会话")
+    ] = None,
+    year: Annotated[int | None, Query(ge=1, le=9999, description="按自然年筛选")] = None,
+    month: Annotated[int | None, Query(ge=1, le=12, description="按自然月筛选，须同时传 year")] = None,
+    time_zone: Annotated[
+        str, Query(min_length=1, max_length=64, description="时间分组和筛选使用的 IANA 时区")
+    ] = "Asia/Shanghai",
 ):
     return service.list_sessions(
         db, user, page, page_size, sort, order, is_favorite, session_kind=session_kind,
+        group_by=group_by, year=year, month=month, time_zone=time_zone,
     )
 
 

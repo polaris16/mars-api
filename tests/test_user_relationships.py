@@ -4,6 +4,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -765,6 +766,86 @@ def test_memory_history_lists_sort_and_reject_full_mode(client):
     assert [row["asset_id"] for row in get(assets, sort="created_at_asc", page_size=1)] == [22]
     assert signed == ["test-22"]
     assert [row["asset_id"] for row in get(assets, sort="created_at_desc", page=2, page_size=1)] == [22]
+
+
+def test_memory_history_groups_and_filters_by_local_calendar(client, monkeypatch):
+    from app.services.memory_service import MemoryService
+
+    alice = login(client, "13800000001")
+    bob = login(client, "13800000002")
+    relation = confirm_relationship(client, alice, bob, user_id=2, kind="family", code="sibling_of")
+    contributor = client.post("/api/recording-sessions/13/contributors", headers=bob, json={"user_id": 2})
+    assert contributor.status_code == 201, contributor.text
+    provider_id = contributor.json()["contributor_id"]
+    boundary = datetime(2025, 12, 31, 16, tzinfo=timezone.utc)
+    with contextmanager(app.dependency_overrides[get_db])() as db, db.begin():
+        first = db.get(MemorySession, 11)
+        first.created_at = datetime(2025, 11, 1, tzinfo=timezone.utc)
+        first.last_material_at = boundary
+        second = db.get(MemorySession, 12)
+        second.created_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        second.is_favorite = True
+        shared = db.get(MemorySession, 13)
+        shared.visibility = "public"
+        shared.created_at = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        shared.last_material_at = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        db.add_all([
+            MediaAsset(id=21, uploaded_by_user_id=2, purpose="recording", media_type="audio",
+                       storage_provider="mock", storage_region="local", bucket_name="test",
+                       object_key="history-private.wav", content_type="audio/wav",
+                       expected_size_bytes=1, size_bytes=1, content_sha256="a" * 64, upload_status="uploaded",
+                       uploaded_at=boundary, upload_expires_at=boundary + timedelta(hours=1)),
+            MemoryFragment(session_id=13, sequence_no=1, source_type="text", contributor_id=provider_id,
+                           content_text="visible", recorded_at=boundary - timedelta(seconds=1)),
+            MemoryFragment(session_id=13, sequence_no=2, source_type="audio", contributor_id=provider_id,
+                           source_asset_id=21, is_private=True, recorded_at=shared.last_material_at),
+            MemorySession(id=14, owner_user_id=1, visibility="secret", free_recording_client_file_id=uuid4(),
+                          created_at=datetime(2028, 1, 1, tzinfo=timezone.utc)),
+            MemorySession(id=15, owner_user_id=1, is_del=True, created_at=datetime(2029, 1, 1, tzinfo=timezone.utc)),
+            MemorySession(id=16, owner_user_id=1, created_at=boundary + timedelta(days=1)),
+        ])
+
+    path = "/api/recording-sessions"
+
+    def query(**params):
+        result = client.get(path, headers=alice, params=params)
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    # 分组无需执行每页素材统计逻辑。
+    with monkeypatch.context() as patch:
+        def fail_page_material(*args, **kwargs):
+            pytest.fail("time groups should not load material details")
+
+        patch.setattr(MemoryService, "_page_material", fail_page_material)
+        years = query(group_by="year")
+        assert years == {"group_by": "year", "items": [{"year": 2026, "session_count": 2},
+                         {"year": 2025, "session_count": 2}], "page": 1, "page_size": 20,
+                         "total": 2, "session_total": 4}
+        months = query(group_by="month", order="asc", page_size=2)
+        assert months["items"] == [{"year": 2025, "month": 1, "session_count": 1},
+                                   {"year": 2025, "month": 12, "session_count": 1}]
+        assert (months["total"], months["session_total"]) == (3, 4)
+        assert query(group_by="month", order="asc", page_size=2, page=2)["items"] == [
+            {"year": 2026, "month": 1, "session_count": 2}]
+        assert query(group_by="month", year=2026)["items"] == [
+            {"year": 2026, "month": 1, "session_count": 2}]
+        assert query(group_by="year", year=2030) == {
+            "group_by": "year", "items": [], "page": 1, "page_size": 20, "total": 0, "session_total": 0}
+
+    assert query()["total"] == 4
+    assert [item["session_id"] for item in query(year=2026, month=1)["items"]] == [16, 11]
+    assert [item["session_id"] for item in query(year=2025, month=12)["items"]] == [13]
+    assert [item["session_id"] for item in query(year=2025, month=12, time_zone="UTC")["items"]] == [11, 13]
+    assert query(year=2026, sort="created_at")["total"] == 1
+    assert query(group_by="year", is_favorite=True)["items"] == [{"year": 2025, "session_count": 1}]
+    assert query(group_by="year", session_kind="other")["items"] == []
+    assert client.post(f"{RELATIONSHIPS}/{relation}/revoke", headers=alice).status_code == 200
+    assert query(year=2025, month=12)["total"] == 0
+    assert query(group_by="year")["session_total"] == 3
+    for params in ({"month": 1}, {"month": 13}, {"year": 0}, {"time_zone": "invalid/zone"},
+                   {"group_by": "day"}, {"group_by": "year", "paginate": False}):
+        assert client.get(path, headers=alice, params=params).status_code == 422
 
 
 # [新增] 管理列表全量仍检查会话、成员与提供者权限。
