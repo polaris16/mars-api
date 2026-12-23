@@ -235,6 +235,7 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
     key = uuid4()
     created = send(client, "POST", endpoint, customer, request, 201, key)
     assert created["booking_status"] == "pending_confirmation"
+    assert (created["enterprise_name"], created["benefit_name"]) == ("合作企业", "陪聊")
     assert "id" not in created
     assert created["location"]["location_id"] == location["location_id"]
     assert created["location"]["grant_location_id"] == location["grant_location_id"]
@@ -258,8 +259,11 @@ def test_youth_partner_identity_reservation_check_in_and_review(benefits, monkey
     read = f"{FULFILL}/{order_id}"
     assigned = send(client, "GET", read, partner)
     assert "address" not in assigned["location"] and assigned["booking"] == booking_note
+    assert (assigned["enterprise_name"], assigned["benefit_name"]) == ("合作企业", "陪聊")
     assert send(client, "GET", FULFILL, partner)["items"][0]["booking"] == booking_note
-    assert send(client, "GET", f"{USER}/benefit-service-orders", customer)["items"][0]["booking"] == booking_note
+    customer_order_view = send(client, "GET", f"{USER}/benefit-service-orders", customer)["items"][0]
+    assert customer_order_view["booking"] == booking_note
+    assert (customer_order_view["enterprise_name"], customer_order_view["benefit_name"]) == ("合作企业", "陪聊")
     assert send(client, "GET", read, admin)["booking"] is None
     assert send(client, "GET", FULFILL, admin)["items"][0]["booking"] is None
     with contextmanager(app.dependency_overrides[get_db])() as db:

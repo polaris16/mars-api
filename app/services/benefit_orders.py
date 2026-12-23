@@ -8,11 +8,14 @@ from sqlalchemy import select
 from app.models import (
     BenefitBalance,
     BenefitGrant,
+    BenefitIssueRequest,
     BenefitOrderEvent,
     BenefitPackageItem,
+    BenefitPurchaseBatch,
     BenefitServiceOrder,
     BenefitServiceVersion,
     BenefitStaff,
+    Enterprise,
     MemorySession,
     User,
 )
@@ -28,7 +31,8 @@ from app.services.benefit_common import (
     missing,
     new_row,
     now_utc,
-    paginate,
+    page_data,
+    select_page,
     stamp,
     utc,
 )
@@ -64,7 +68,27 @@ class BenefitOrderService:
         )
 
     @staticmethod
-    def view(row, balance, *, private=False):
+    def balance_display_rows(db, balance_ids):
+        """批量读取余额及其实际领取版本的名称，保留历史服务单的目录关联。"""
+        rows = db.execute(
+            select(BenefitBalance, Enterprise.display_name, BenefitServiceVersion.name)
+            .join(BenefitGrant, BenefitGrant.id == BenefitBalance.grant_id)
+            .join(BenefitIssueRequest, BenefitIssueRequest.id == BenefitGrant.issue_request_id)
+            .join(BenefitPurchaseBatch, BenefitPurchaseBatch.id == BenefitIssueRequest.purchase_batch_id)
+            .join(Enterprise, Enterprise.id == BenefitPurchaseBatch.enterprise_id)
+            .join(BenefitPackageItem, BenefitPackageItem.id == BenefitBalance.package_item_id)
+            .join(BenefitServiceVersion, BenefitServiceVersion.id == BenefitPackageItem.service_version_id)
+            .where(BenefitBalance.id.in_(balance_ids))
+        )
+        return {
+            balance.id: (balance, {"enterprise_name": enterprise_name, "benefit_name": benefit_name})
+            for balance, enterprise_name, benefit_name in rows
+        }
+
+    @staticmethod
+    def view(ctx, row, balance, *, private=False, benefit_display=None):
+        if benefit_display is None:
+            _, benefit_display = BenefitOrderService.balance_display_rows(ctx.db, [balance.id])[balance.id]
         request_data = {
             key: value for key, value in row.request_data.items() if key != "has_booking_note"
         }
@@ -77,6 +101,7 @@ class BenefitOrderService:
             request_data["location"] = location
         view = {
             **display(row, ORDER_FIELDS),
+            **benefit_display,
             "request_data": request_data,
             "remaining_count": balance.granted_count - balance.reserved_count - balance.used_count,
         }
@@ -144,7 +169,7 @@ class BenefitOrderService:
                 digest = keys.fingerprint(previous.digest_key_version, "order-create", submitted)
                 if not hmac.compare_digest(digest, previous.request_digest):
                     raise conflict("idempotency_conflict", "该幂等键已用于不同服务申请")
-                return self.view(previous, balance, private=True), False
+                return self.view(ctx, previous, balance, private=True), False
             now = now_utc()
             self.eligibility(balance, grant, now)
             item = active_row(ctx.db, BenefitPackageItem, balance.package_item_id)
@@ -196,7 +221,7 @@ class BenefitOrderService:
             ctx.db.add(row)
             flush_unique(ctx.db)
             self.record_event(ctx, row, idem, version, digest, "create", None)
-            return self.view(row, balance, private=True), True
+            return self.view(ctx, row, balance, private=True), True
 
     @staticmethod
     def access_scope(ctx, stmt, *, fulfill):
@@ -243,12 +268,14 @@ class BenefitOrderService:
                 if row is None:
                     raise missing()
                 # [删除-旧] return self.view(row, ctx.db.get(BenefitBalance, row.balance_id), private=True)
+                balance, benefit_display = self.balance_display_rows(ctx.db, [row.balance_id])[row.balance_id]
                 return order_view(
                     ctx,
                     row,
-                    ctx.db.get(BenefitBalance, row.balance_id),
+                    balance,
                     fulfill=fulfill,
                     detail=True,
+                    benefit_display=benefit_display,
                 )
             if grant_id is not None:
                 stmt = stmt.where(BenefitGrant.id == grant_id)
@@ -275,15 +302,17 @@ class BenefitOrderService:
                     order.id.desc(),
                 ),
             }[sort]
-            return paginate(
-                ctx.db,
-                stmt.order_by(*ordering),
-                page,
-                size,
-                lambda row: order_view(
-                    ctx, row, ctx.db.get(BenefitBalance, row.balance_id), fulfill=fulfill
-                ),
+            rows, page, size, total = select_page(
+                ctx.db, stmt.order_by(*ordering), page, size, paginate_results=True
             )
+            if not rows:
+                return page_data([], page, size, total)
+            balances = self.balance_display_rows(ctx.db, {row.balance_id for row in rows})
+            items = []
+            for row in rows:
+                balance, benefit_display = balances[row.balance_id]
+                items.append(order_view(ctx, row, balance, fulfill=fulfill, benefit_display=benefit_display))
+            return page_data(items, page, size, total)
 
     @staticmethod
     def lock_providers(db, old_id, new_id):
@@ -403,7 +432,7 @@ class BenefitOrderService:
                 if not hmac.compare_digest(digest, previous_event.request_digest):
                     raise conflict("idempotency_conflict", "该幂等键已用于不同服务动作")
                 return {
-                    "order": self.view(row, balance),
+                    "order": self.view(ctx, row, balance),
                     "event": display(previous_event, EVENT_FIELDS),
                 }
             if (
@@ -463,7 +492,7 @@ class BenefitOrderService:
                 used_delta,
                 event_data,
             )
-            return {"order": self.view(row, balance), "event": display(event, EVENT_FIELDS)}
+            return {"order": self.view(ctx, row, balance), "event": display(event, EVENT_FIELDS)}
 
     @staticmethod
     def schedule_data(row):

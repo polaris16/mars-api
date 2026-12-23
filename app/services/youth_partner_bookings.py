@@ -128,11 +128,11 @@ def _can_check_in(row, booking, now):
     )
 
 
-def order_view(ctx, row, balance, booking=None, *, fulfill=False, detail=False, at=None):
+def order_view(ctx, row, balance, booking=None, *, fulfill=False, detail=False, at=None, benefit_display=None):
     if booking is None:
         booking = active_booking(ctx.db, row.id)
     if booking is None:
-        return orders.view(row, balance, private=detail)
+        return orders.view(ctx, row, balance, private=detail, benefit_display=benefit_display)
     now = at or now_utc()
     status = row.request_data.get("booking_outcome") or _expiry(row, booking, now)
     if status is None:
@@ -163,7 +163,7 @@ def order_view(ctx, row, balance, booking=None, *, fulfill=False, detail=False, 
     )
     if not fulfill and status == "completed" and rating is None:
         actions.append("rating")
-    order = orders.view(row, balance)
+    order = orders.view(ctx, row, balance, benefit_display=benefit_display)
     view = {
         **order,
         "booking_status": status,

@@ -740,6 +740,7 @@ def test_benefit_booking_reschedule_complete_and_failed_reservation(benefits, mo
     request = {"address": "测试地址", "contact_phone": "13800000002"}
     first = send(client, "POST", create, customer, request, 201, first_key)
     assert first["status"] == "requested" and first["remaining_count"] == 1
+    assert (first["enterprise_name"], first["benefit_name"]) == ("合作企业", "陪聊")
     assert send(client, "POST", create, customer, request, key=first_key)["order_id"] == first["order_id"]
     second = send(client, "POST", create, customer, {}, 201, uuid4())
     prefix = f"{FULFILL}/{first['order_id']}"
@@ -761,6 +762,7 @@ def test_benefit_booking_reschedule_complete_and_failed_reservation(benefits, mo
     for path, token in ((user_orders, customer), (FULFILL, platform)):
         page = send(client, "GET", f"{path}?sort=scheduled_start_at_desc&page_size=1", token)
         assert page["total"] == 2 and page["items"][0]["order_id"] == first["order_id"]
+        assert (page["items"][0]["enterprise_name"], page["items"][0]["benefit_name"]) == ("合作企业", "陪聊")
         send(client, "GET", f"{path}?paginate=false", token, expected=422)
     assigned = send(client, "GET", f"{FULFILL}?sort=created_at_asc&status=reserved", provider)
     assert [order["order_id"] for order in assigned["items"]] == [first["order_id"]]
@@ -890,7 +892,7 @@ def test_benefit_cancel_releases_and_expiry_clears_pending_credentials(benefits,
         assert (restored.reserved_count, restored.used_count) == (0, 0)
 
 
-def test_distinct_service_versions_stay_separate_and_provider_cannot_overlap(benefits):
+def test_distinct_service_versions_stay_separate_and_provider_cannot_overlap(benefits, monkeypatch):
     client, platform, customer, _, enterprise, batch, first_version, now = configure(
         benefits,
         1,
@@ -933,6 +935,20 @@ def test_distinct_service_versions_stay_separate_and_provider_cannot_overlap(ben
             uuid4(),
         )
         order_ids.append(order["order_id"])
+    # 当前页包含不同权益余额时，一次批量读取名称与余额。
+    calls = []
+    original = benefit_orders.BenefitOrderService.balance_display_rows
+
+    def read_display(db, balance_ids):
+        calls.append(set(balance_ids))
+        return original(db, balance_ids)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(benefit_orders.BenefitOrderService, "balance_display_rows", staticmethod(read_display))
+        listing = send(client, "GET", f"{USER}/benefit-service-orders", customer)
+        assert listing["total"] == 2
+        assert calls == [{card["available_balance_id"] for card in cards}]
+        assert all(row["enterprise_name"] == "合作企业" and row["benefit_name"] == "陪聊" for row in listing["items"])
     appointment = {
         "action": "confirm_booking",
         "expected_version": 1,

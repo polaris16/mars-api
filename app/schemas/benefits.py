@@ -524,6 +524,8 @@ class BenefitIssueView(BaseModel):
 class BenefitOrderView(BaseModel):
     id: int = Field(serialization_alias="order_id")
     balance_id: int
+    enterprise_name: str = Field(description="该服务单权益来源企业的展示名称")
+    benefit_name: str = Field(description="领取时绑定的服务版本名称，与权益卡片 name 一致")
     booking_request_id: int | None = None
     status: OrderStatus
     version: int
